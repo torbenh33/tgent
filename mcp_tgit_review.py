@@ -411,7 +411,6 @@ def import_patch_series(
     submitted_head: str,
     repo_path: str = ".",
     series_id: str,
-    artifact_sha256: str,
     paths: ReviewPaths = DEFAULT_PATHS,
     redeliver_existing: bool = True,
     submission_version: int | None = None,
@@ -425,10 +424,8 @@ def import_patch_series(
         return {"status": "error", "message": "Mbox exceeds 16 MiB limit."}
     if not isinstance(submitted_head, str) or re.fullmatch(r"[0-9a-fA-F]{40,64}", submitted_head) is None:
         return {"status": "error", "message": "Invalid submitted head identity."}
-    if not _safe_series_id(series_id) or not re.fullmatch(r"[0-9a-f]{64}", artifact_sha256):
-        return {"status": "error", "message": "Invalid series identity or artifact digest."}
-    if hashlib.sha256(raw).hexdigest() != artifact_sha256:
-        return {"status": "error", "message": "Artifact digest mismatch."}
+    if not _safe_series_id(series_id):
+        return {"status": "error", "message": "Invalid series identity."}
     repo, error = _resolve_repo(repo_path)
     if error or repo is None:
         return {"status": "error", "message": error or "Invalid repository."}
@@ -479,28 +476,29 @@ def import_patch_series(
             # Declared remote version is the identity. Artifact digest and generated
             # message IDs can change across fetches; never create a revision or redeliver.
             return {"status": "ok", "series_id": series_id, "revision": submission_version, "idempotent": True}
-    if submission_version is None and any(item.get("artifact_sha256") == artifact_sha256 for item in provenance):
-        # General-purpose callers may request delivery retry after an earlier
-        # interrupted import. Remote immutable submissions are fetched routinely,
-        # so they opt out: an existing artifact is a true no-op.
+    digest = hashlib.sha256(raw).hexdigest()
+    if submission_version is None and any(item.get("artifact_sha256") == digest for item in provenance):
         if redeliver_existing:
             try:
                 _import_patches_to_maildir(messages, paths)
             except (OSError, mailbox.Error) as err:
                 return {"status": "error", "message": f"Could not import mbox messages: {err}"}
-        return {"status": "ok", "series_id": series_id, "revision": next((item["revision"] for item in manifest["revisions"] if item.get("artifact_sha256") == artifact_sha256), None), "idempotent": True}
+        return {"status": "ok", "series_id": series_id, "revision": next((item["revision"] for item in manifest["revisions"] if item.get("artifact_sha256") == digest), None), "idempotent": True}
     revision_number = submission_version if submission_version is not None else len(manifest["revisions"]) + 1
     directory = manifest_path.parent
     mbox_path = directory / f"v{revision_number}.mbox"
     _atomic_write(mbox_path, raw)
-    revision = {"revision": revision_number, "base": base_sha, "head": submitted_head, "commit_count": len(messages)-1, "patch_message_ids": ids, "mbox_path": str(mbox_path), "artifact_sha256": artifact_sha256, "created_at": int(time.time())}
-    manifest["revisions"].append(revision)
-    provenance.append({"artifact_sha256": artifact_sha256, "submitted_head": submitted_head, "base": base_sha})
-    _write_manifest(manifest_path, manifest)
+    digest = hashlib.sha256(raw).hexdigest()
+    revision = {"revision": revision_number, "base": base_sha, "head": submitted_head, "commit_count": len(messages)-1, "patch_message_ids": ids, "mbox_path": str(mbox_path), "artifact_sha256": digest, "created_at": int(time.time())}
+    # Deliver before marking imported. Maildir writes deduplicate message bytes;
+    # if persistence fails a retry is safe and the version remains retryable.
     try:
         _import_patches_to_maildir(messages, paths)
     except (OSError, mailbox.Error) as err:
         return {"status": "error", "message": f"Could not import mbox messages: {err}"}
+    manifest["revisions"].append(revision)
+    provenance.append({"artifact_sha256": digest, "submitted_head": submitted_head, "base": base_sha})
+    _write_manifest(manifest_path, manifest)
     return {"status": "ok", "series_id": series_id, **revision}
 
 

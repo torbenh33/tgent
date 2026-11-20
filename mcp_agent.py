@@ -363,13 +363,16 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
             if not isinstance(serialized, str) or not serialized:
                 raise ValueError("Remote submission returned no serialized mbox")
             raw = serialized.encode("utf-8", "surrogateescape")
-            digest = hashlib.sha256(raw).hexdigest()
+            version = metadata.get("version", 1)
+            if type(version) is not int or version < 1:
+                raise ValueError("Remote submission returned an invalid declared version")
             imported = await asyncio.to_thread(
                 review_module.import_patch_series, raw,
                 base=metadata.get("base_commit"), submitted_head=metadata.get("submitted_head"),
-                repo_path=str(_PROJECT_ROOT), series_id=f"remote-{agent_id}", artifact_sha256=digest, redeliver_existing=False, submission_version=metadata.get("version", 1),
+                repo_path=str(_PROJECT_ROOT), series_id=f"remote-{agent_id}-v{version}",
+                redeliver_existing=False, submission_version=1,
             )
-            imported = {**imported, "agent_id": agent_id, "artifact_sha256": digest}
+            imported = {**imported, "agent_id": agent_id, "version": version}
             if imported.get("status") == "ok" and not imported.get("idempotent"):
                 # The importer delivered this new submitted version. Do not
                 # redeliver an already-imported immutable version on every fetch.
