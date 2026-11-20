@@ -74,11 +74,16 @@ def validate_request(value: object) -> dict[str, object]:
         "agent_tools": common | {"agent_id"},
         "summarize_history": common | {"agent_id"},
         "review_replies": common | {"repo_path", "unacknowledged_only"},
-        "submit_patch": common | {"agent_id", "base_commit", "head_commit", "cover_letter_message"},
+        "submit_patch": common | {"agent_id", "base_commit", "head_commit", "version", "cover_letter_message"},
     }
     if operation == "continue" and "upload_id" in value:
         expected["continue"] = expected["continue"] | {"upload_id"}
-    if set(value) != expected[operation]:
+    actual_fields = set(value)
+    if operation == "submit_patch":
+        expected[operation] = expected[operation] - {"version"}
+        if actual_fields not in (expected[operation], expected[operation] | {"version"}):
+            raise RemoteProtocolError(f"Invalid fields for remote operation {operation!r}")
+    elif actual_fields != expected[operation]:
         raise RemoteProtocolError(f"Invalid fields for remote operation {operation!r}")
     if value.get("schema_version") != SCHEMA_VERSION:
         raise RemoteProtocolError("Unsupported remote protocol schema version")
@@ -101,7 +106,9 @@ def validate_request(value: object) -> dict[str, object]:
             raise RemoteProtocolError("message_id must be bounded text")
     elif operation == "submit_patch":
         _validate_id(value.get("agent_id"), "agent_id")
-        for field, maximum in (("base_commit", 128), ("head_commit", 128), ("cover_letter_message", 65536)):
+        _bounded_int(value.get("version", 1), "version", 1, 2**31 - 1)
+        _bounded_int(value.get("version"), "version", 1, 2**31 - 1)
+        for field, maximum in (("base_commit", 128), ("head_commit", 128), ("cover_letter_message", 65536)): 
             item = value.get(field)
             if not isinstance(item, str) or not item or len(item) > maximum:
                 raise RemoteProtocolError(f"{field} must be bounded non-empty text")

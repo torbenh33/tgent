@@ -414,6 +414,7 @@ def import_patch_series(
     artifact_sha256: str,
     paths: ReviewPaths = DEFAULT_PATHS,
     redeliver_existing: bool = True,
+    submission_version: int | None = None,
 ) -> dict[str, Any]:
     """Validate and import a complete remote mbox into the normal review store.
 
@@ -470,7 +471,15 @@ def import_patch_series(
     if manifest.get("repo_path") != repo:
         return {"status": "error", "message": "Series belongs to a different repository."}
     provenance = manifest.setdefault("remote_provenance", [])
-    if any(item.get("artifact_sha256") == artifact_sha256 for item in provenance):
+    if submission_version is not None:
+        if type(submission_version) is not int or submission_version < 1:
+            return {"status": "error", "message": "Invalid submission version."}
+        existing_version = next((item for item in manifest["revisions"] if item.get("revision") == submission_version), None)
+        if existing_version is not None:
+            if existing_version.get("artifact_sha256") != artifact_sha256 or existing_version.get("head") != submitted_head or existing_version.get("base") != base_sha:
+                return {"status": "error", "message": f"Submission version v{submission_version} already exists with different content."}
+            return {"status": "ok", "series_id": series_id, "revision": submission_version, "idempotent": True}
+    if submission_version is None and any(item.get("artifact_sha256") == artifact_sha256 for item in provenance):
         # General-purpose callers may request delivery retry after an earlier
         # interrupted import. Remote immutable submissions are fetched routinely,
         # so they opt out: an existing artifact is a true no-op.
@@ -480,7 +489,7 @@ def import_patch_series(
             except (OSError, mailbox.Error) as err:
                 return {"status": "error", "message": f"Could not import mbox messages: {err}"}
         return {"status": "ok", "series_id": series_id, "revision": next((item["revision"] for item in manifest["revisions"] if item.get("artifact_sha256") == artifact_sha256), None), "idempotent": True}
-    revision_number = len(manifest["revisions"]) + 1
+    revision_number = submission_version if submission_version is not None else len(manifest["revisions"]) + 1
     directory = manifest_path.parent
     mbox_path = directory / f"v{revision_number}.mbox"
     _atomic_write(mbox_path, raw)

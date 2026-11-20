@@ -728,15 +728,19 @@ def publish_submission(params: dict[str, Any], *, state_dir: Path, project_root_
     agent_dir = metadata_dir / identity
     _managed_directory(agent_dir)
     records = sorted(agent_dir.glob("v[0-9]*.json"), key=lambda path: int(path.stem[1:]) if path.stem[1:].isdigit() else 0)
-    latest = None
-    if records:
-        latest_path = records[-1]
-        if not re.fullmatch(r"v[1-9][0-9]*\.json", latest_path.name):
-            raise RuntimeError("Invalid existing submission version metadata")
-        latest = json.loads(latest_path.read_text(encoding="utf-8"))
-        if latest.get("commit_id") == params["head_commit"] and latest.get("base") == params["base_commit"] and latest.get("cover_letter_message") == params["cover_letter_message"]:
-            return {"status": "ok", **latest}
-    version = (int(records[-1].stem[1:]) + 1) if records else 1
+    version = params.get("version", 1)
+    if type(version) is not int or version < 1:
+        raise RuntimeError("Submission version must be a positive integer")
+    existing_record = agent_dir / f"v{version}.json"
+    if existing_record.exists():
+        existing_metadata = json.loads(existing_record.read_text(encoding="utf-8"))
+        if (existing_metadata.get("commit_id") != params["head_commit"]
+                or existing_metadata.get("base") != params["base_commit"]
+                or existing_metadata.get("cover_letter_message") != params["cover_letter_message"]):
+            raise RuntimeError(f"Submission version v{version} is already used with different content")
+        raise RuntimeError(f"Submission version v{version} is already used")
+    if any(not re.fullmatch(r"v[1-9][0-9]*\.json", path.name) for path in records):
+        raise RuntimeError("Invalid existing submission version metadata")
     ref = f"refs/agent-submissions/{identity}/v{version}"
     metadata_path = agent_dir / f"v{version}.json"
     metadata = {"agent_id": agent_id, "submission_id": f"{agent_id}-v{version}", "version": version,

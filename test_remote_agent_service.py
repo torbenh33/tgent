@@ -211,10 +211,10 @@ def test_submit_patch_generates_and_stores_mbox_without_local_review_export(
     service.config = SimpleNamespace(project_root_dir=tmp_path, state_dir=state)
     service.controller = SimpleNamespace(store=Store())
 
-    def submit(commit: str, cover: str) -> dict:
+    def submit(commit: str, cover: str, version: int = 1) -> dict:
         return asyncio.run(service._submit_patch_protocol({
             "agent_id": "agent-123", "base_commit": base, "head_commit": commit,
-            "cover_letter_message": cover,
+            "version": version, "cover_letter_message": cover,
         }))
 
     first = submit(head, expected_blurb)
@@ -231,13 +231,18 @@ def test_submit_patch_generates_and_stores_mbox_without_local_review_export(
     git("add", "file.txt")
     git("commit", "-qm", "follow-up")
     followup = git("rev-parse", "HEAD")
-    second = submit(followup, "Follow-up cover letter")
+    second = submit(followup, "Follow-up cover letter", version=2)
     assert second["ref"] == "refs/agent-submissions/agent-123/v2"
     assert second["version"] == 2
     saved_v2 = json.loads((state / "submissions" / "agent-123" / "v2.json").read_text())
     assert saved_v2["cover_letter_message"] == "Follow-up cover letter"
     assert saved_v2["base"] == base and saved_v2["commit_id"] == followup
     assert git("rev-parse", second["ref"], cwd=mirror) == followup
+    with pytest.raises(RuntimeError, match="already used"):
+        submit(head, "different content")
+    # Version gaps are intentional: explicit v3 is accepted without v2.
+    third = submit(followup, "Version three", version=3)
+    assert third["version"] == 3
     assert review_mail.read_bytes() == b"operator review mail\n"
 
 

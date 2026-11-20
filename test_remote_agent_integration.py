@@ -397,8 +397,8 @@ def test_remote_submission_fetch_is_versioned_idempotent_and_not_redelivered(tmp
     first = asyncio.run(mcp_agent._fetch_pending_agent_mail())
     repeat = asyncio.run(mcp_agent._fetch_pending_agent_mail())
     assert len(calls) == 2 and calls[1]["redeliver_existing"] is False
-    assert first["submissions"][0]["series_id"] == "remote-agent-x-v1"
+    assert first["submissions"][0]["series_id"] == "remote-agent-x"
     assert repeat["submissions"][0].get("maildir_delivered") is None
     remote.version = 2
     second_version = asyncio.run(mcp_agent._fetch_pending_agent_mail())
-    assert second_version["submissions"][0]["series_id"] == "remote-agent-x-v2"
+    assert second_version["submissions"][0]["series_id"] == "remote-agent-x"

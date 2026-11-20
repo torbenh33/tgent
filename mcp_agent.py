@@ -367,7 +367,7 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
             imported = await asyncio.to_thread(
                 review_module.import_patch_series, raw,
                 base=metadata.get("base_commit"), submitted_head=metadata.get("submitted_head"),
-                repo_path=str(_PROJECT_ROOT), series_id=f"remote-{agent_id}-v{metadata.get('version', 1)}", artifact_sha256=digest, redeliver_existing=False,
+                repo_path=str(_PROJECT_ROOT), series_id=f"remote-{agent_id}", artifact_sha256=digest, redeliver_existing=False, submission_version=metadata.get("version", 1),
             )
             imported = {**imported, "agent_id": agent_id, "artifact_sha256": digest}
             if imported.get("status") == "ok" and not imported.get("idempotent"):
