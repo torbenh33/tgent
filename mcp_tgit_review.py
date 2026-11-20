@@ -780,6 +780,10 @@ def _install_mutt_sendmail(path: str) -> int:
     mutt_sendmail = str(target).replace("\\", "\\\\").replace('"', '\\"')
     sendmail_setting = shlex.quote(f'set sendmail="{mutt_sendmail}"')
     smtp_setting = shlex.quote('set smtp_url=""')
+    # Do not let the user's regular Mutt sent-mail settings copy review mail
+    # into a provider-synced folder.
+    copy_setting = shlex.quote("set copy=no")
+    record_setting = shlex.quote('set record=""')
     contents = (
         "#!/bin/sh\n"
         "# Mutt calls this with sendmail flags; no flags launches the review Maildir.\n"
@@ -793,7 +797,7 @@ def _install_mutt_sendmail(path: str) -> int:
         "    maildir=${TGIT_REVIEW_MAILDIR:-}\n"
         f"    [ -n \"$maildir\" ] || maildir={default_maildir}\n"
         "fi\n"
-        f"exec mutt -e {sendmail_setting} -e {smtp_setting} -f \"$maildir\" \"$@\"\n"
+        f"exec mutt -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -f \"$maildir\" \"$@\"\n"
     )
     try:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
