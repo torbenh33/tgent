@@ -14,32 +14,42 @@
 
 ```mermaid
 flowchart LR
-    operator[Operator] -->|configure allowlist, review patches| host[MCP host]
-    subgraph local[Controller host — trusted runtime]
+    operator[Operator] -->|configure and review| host[MCP host]
+    subgraph controller_host[Controller host — trusted runtime]
         host <-->|MCP requests and results| controller[FastMCP controller / AgentController]
-        controller -->|model prompts and tool calls| model[Configured model endpoint]
-        controller -->|create private snapshot| snapshot[Per-agent project snapshot / worktree]
-        subgraph worker_boundary[Worker sandbox — Bubblewrap isolation]
+        controller -->|prompts and tool calls| model[Configured model endpoint]
+        checkout[Launched Git checkout] -->|copy snapshot; fetch refs| mirror[Managed bare Git reference repository]
+        mirror -->|Git objects via alternates| snapshot[Private per-agent snapshot / work repository]
+        controller -->|creates and supervises| worker
+        subgraph sandbox[Bubblewrap worker sandbox]
             worker[Agent worker]
-            enabled[Enabled MCP tools]
-            worker -->|invoke| enabled
+            tools[Enabled MCP tools]
+            worker -->|invoke| tools
+            worker -->|read and edit| snapshot
+            mirror -.->|read-only mount; Git object source| worker
         end
-        controller <-->|start, messages, results| worker
-    discovery["Installed MCP entry points<br/>(discovered / available)"] -->|operator allowlist enables subset| enabled
-        worker -->|reads and edits| snapshot
-        controller -->|export patch series| review[Submitted patch artifacts / review state]
+        discovery["Installed MCP entry points"] -->|operator allowlist selects| tools
+        controller -->|submit commit for publication| mirror
+        mirror -->|submitted patch artifacts| review[Review state]
     end
-    subgraph remote_boundary[Optional remote host — separate trust boundary]
-        remote[Remote-agent service and worker runtime]
-        remotesnap[Remote project snapshot]
-        remote -->|sandboxed work| remotesnap
+    subgraph remote_host[Optional remote host — separate trust boundary]
+        service[Remote-agent service]
+        remotemirror[Remote bare project mirror]
+        remotework[Private agent Git work repository]
+        service -->|sync refs and working-tree files| remotemirror
+        remotemirror -->|--reference object store| remotework
+        service -->|start and supervise| remote_worker[Sandboxed remote worker]
+        remote_worker -->|read and edit| remotework
+        remotemirror -.->|read-only sandbox mount| remote_worker
     end
-    controller <-->|remote-agent protocol / patch import| remote
-    remote -->|submitted patches| review
+    controller <-->|remote-agent protocol| service
+    remotemirror -->|published submission patches| review
     review -->|operator reviews; applies separately| operator
 ```
 
-The model endpoint and installed MCP server code are external/trusted dependencies, respectively; discovery only lists installed entry points, and the allowlist gates which tools are enabled for invocation. Local workers operate on private snapshots rather than editing the launched checkout directly. In remote mode, work runs on the separately deployed host and submitted patches return for operator review; submission does not itself integrate changes into the original project.
+Local starts refresh a managed bare mirror under the controller state directory from the launched checkout's Git refs. Each worker receives a private snapshot whose Git object database may use that mirror as an external alternate; the mirror is mounted read-only in Bubblewrap and must remain available while snapshots depend on it. Agent-created commits are published to the mirror through the trusted controller callback. Remote starts synchronize refs and working-tree files to a remote bare project mirror; the remote service creates a private clone with `git clone --no-local --no-checkout --reference`, seeds refs into the clone and checks out the captured base commit. That clone intentionally depends on the reference repository's objects (it is not dissociated), and the mirror is mounted read-only in the worker sandbox. In both modes, submitted patches are for operator review; submission does not itself integrate changes into the source checkout.
+
+Installed MCP entry points are dependencies available to the worker runtime, not project-provided tools: discovery lists installed entry points and the operator allowlist gates invocation. The model endpoint and MCP server code are external dependencies; only install MCP server code trusted by the operator.
 
 ## Requirements and setup
 
@@ -57,7 +67,7 @@ For a distributable install and deployment prerequisites, see [package installat
 
 The default model configuration is `config.toml`; it specifies `base_url`, `api_key`, `model`, and API mode under `[settings]`. Set `TGIT_AGENT_LLM_CONFIG` to select another configuration file. The checked-in values are an example for an OpenAI-compatible local endpoint, not production credentials.
 
-Useful environment settings include `TGIT_AGENT_STATE_DIR` and `TGIT_AGENT_SNAPSHOT_DIR` for controller storage, `TGIT_AGENT_MAX_MODEL_CALLS` and `TGIT_AGENT_MAX_RUNTIME_SECONDS` for limits, and `TGIT_AGENT_REMOTE` to enable remote mode. Remote settings are loaded via `remote_agent_config.py`; review that module and deployment docs before enabling remote mode. `TGIT_AGENT_DEFAULT_TOOLS` / operator allowlisting gates MCP tool invocation.
+Useful environment settings include `TGIT_AGENT_STATE_DIR` and `TGIT_AGENT_SNAPSHOT_DIR` for controller storage, `TGIT_AGENT_MAX_MODEL_CALLS` and `TGIT_AGENT_MAX_RUNTIME_SECONDS` for limits, and `TGIT_AGENT_REMOTE` to enable remote mode. Local managed bare Git reference repositories are created beneath `$TGIT_AGENT_STATE_DIR/project-mirrors` (or the default controller state directory), keyed by a hash of the resolved project path; each start fetches project refs into that mirror. Snapshots may depend on its object store, so do not remove the mirror while such snapshots are in use. In remote mode, the remote project root and SSH/deployment settings come from `remote_agent_config.py`; remote project mirror names derive from the source project path and collisions are warned about rather than treated as authorization. Remote mirror/work-directory cleanup and garbage collection are not automatic. See [remote project synchronization](docs/project-git-mirrors.md) and deployment docs before enabling remote mode. `TGIT_AGENT_DEFAULT_TOOLS` / operator allowlisting gates MCP tool invocation.
 
 The MCP server uses the directory from which it is launched as its project root. Start it with `tgit-agent-controller` (or `python -m mcp_agent`) in the target Git checkout and configure it in the MCP host.
 
