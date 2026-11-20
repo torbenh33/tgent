@@ -476,8 +476,8 @@ def import_patch_series(
             return {"status": "error", "message": "Invalid submission version."}
         existing_version = next((item for item in manifest["revisions"] if item.get("revision") == submission_version), None)
         if existing_version is not None:
-            if existing_version.get("artifact_sha256") != artifact_sha256 or existing_version.get("head") != submitted_head or existing_version.get("base") != base_sha:
-                return {"status": "error", "message": f"Submission version v{submission_version} already exists with different content."}
+            # Declared remote version is the identity. Artifact digest and generated
+            # message IDs can change across fetches; never create a revision or redeliver.
             return {"status": "ok", "series_id": series_id, "revision": submission_version, "idempotent": True}
     if submission_version is None and any(item.get("artifact_sha256") == artifact_sha256 for item in provenance):
         # General-purpose callers may request delivery retry after an earlier

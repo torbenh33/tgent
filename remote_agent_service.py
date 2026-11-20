@@ -734,11 +734,7 @@ def publish_submission(params: dict[str, Any], *, state_dir: Path, project_root_
     existing_record = agent_dir / f"v{version}.json"
     if existing_record.exists():
         existing_metadata = json.loads(existing_record.read_text(encoding="utf-8"))
-        if (existing_metadata.get("commit_id") != params["head_commit"]
-                or existing_metadata.get("base") != params["base_commit"]
-                or existing_metadata.get("cover_letter_message") != params["cover_letter_message"]):
-            raise RuntimeError(f"Submission version v{version} is already used with different content")
-        raise RuntimeError(f"Submission version v{version} is already used")
+        raise RuntimeError(f"Submission version v{version} is already used. Choose an unused version (for example v2 or v3; gaps are allowed) and resubmit. Any changed submission must use a new version.")
     if any(not re.fullmatch(r"v[1-9][0-9]*\.json", path.name) for path in records):
         raise RuntimeError("Invalid existing submission version metadata")
     ref = f"refs/agent-submissions/{identity}/v{version}"
