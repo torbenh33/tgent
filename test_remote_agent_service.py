@@ -468,6 +468,15 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     result = asyncio.run(service._fetch_pending_agent_mail({}))
     assert result["submissions"][0]["mbox"]
     first_mbox = result["submissions"][0]["mbox"]
+    import tempfile
+    with tempfile.NamedTemporaryFile() as mbox_file:
+        mbox_file.write(first_mbox.encode("utf-8", "surrogateescape"))
+        mbox_file.flush()
+        cover_message = next(iter(__import__("mailbox").mbox(mbox_file.name)))
+    event_mid = "<event-1@tgit-agent.local>"
+    assert cover_message["In-Reply-To"] == event_mid
+    assert cover_message["References"] == event_mid
+    assert cover_message["Message-ID"] != event_mid
     # Mboxes are ephemeral response data; no patches_dir/artifact file exists.
     assert result["events"][0]["message"]
     assert "Message-ID" in result["events"][0]["message"]

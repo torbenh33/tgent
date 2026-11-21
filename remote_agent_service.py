@@ -579,6 +579,27 @@ class RemoteAgentService:
             else:
                 message["Message-ID"] = new_id
             message_ids.append(new_id)
+
+        # Lifecycle event mail uses this same deterministic event-id mapping in
+        # _fetch_pending_agent_mail. It is derivable before acknowledgement, so a
+        # submission fetched alongside its event can already reference that mail.
+        events_dir = Path(str(self.config.state_dir)) / "lifecycle-events"
+        lifecycle_events = []
+        if events_dir.is_dir():
+            for event_path in events_dir.glob("*.json"):
+                try:
+                    event = json.loads(event_path.read_text(encoding="utf-8"))
+                    if event.get("agent_id") == agent_id and event.get("event_id"):
+                        lifecycle_events.append(event)
+                except (OSError, ValueError):
+                    continue
+        lifecycle_events.sort(key=lambda event: (event.get("event_time", ""), event.get("event_id", "")))
+        if lifecycle_events:
+            latest_event = lifecycle_events[-1]
+            lifecycle_id = latest_event.get("message_id") or f"<{latest_event['event_id']}@tgit-agent.local>"
+            messages[0]["In-Reply-To"] = lifecycle_id
+            messages[0]["References"] = lifecycle_id
+
         for index, message in enumerate(messages[1:], 1):
             message.replace_header("Subject", f"[PATCH v{version or 1} {index}/{len(messages) - 1}] {message.get('Subject', '')}")
             for header in ("In-Reply-To", "References"):
@@ -674,7 +695,7 @@ class RemoteAgentService:
                         continue
                     if "message" not in event:
                         message = email.message.EmailMessage()
-                        message["Message-ID"] = f"<{event['event_id']}@tgit-agent.local>"
+                        message["Message-ID"] = event.get("message_id") or f"<{event['event_id']}@tgit-agent.local>"
                         events_by_id = {}
                         for related_path in events_dir.glob("*.json"):
                             try:
