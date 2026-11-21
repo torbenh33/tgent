@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tgit-agent.invalid/schemas/agent-history-v1.schema.json",
+  "title": "Persisted agent conversation history",
+  "description": "history.json is an array of opaque message objects; members are intentionally unconstrained.",
+  "type": "array",
+  "items": {
+    "type": "object"
+  }
+}
