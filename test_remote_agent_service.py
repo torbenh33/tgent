@@ -575,6 +575,37 @@ def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tm
     assert event_records[stops[-1]["event_id"]]["parent_event_id"] == starts[-1]["event_id"]
 
 
+def test_waiting_question_reconciliation_is_idempotent_and_rearms_after_clear(tmp_path):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    agent_dir = state / "agent-question"
+    agent_dir.mkdir(parents=True)
+    metadata = {"stop_reason": "awaiting_command", "operator_question": "Which option?"}
+    (agent_dir / "metadata.json").write_text(json.dumps(metadata))
+    store = SimpleNamespace(
+        state_root=state,
+        get_metadata=lambda _agent: dict(metadata),
+    )
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=store)
+
+    service._record_waiting_questions()
+    first = list((state / "lifecycle-events").glob("*.json"))
+    service._record_waiting_questions()
+    assert list((state / "lifecycle-events").glob("*.json")) == first
+
+    metadata.update(stop_reason=None, operator_question=None)
+    service._record_waiting_questions()
+    metadata.update(stop_reason="awaiting_command", operator_question="Which option?")
+    service._record_waiting_questions()
+    events = [json.loads(path.read_text()) for path in (state / "lifecycle-events").glob("*.json")]
+    assert len(events) == 2
+    assert events[0]["event_id"] != events[1]["event_id"]
+
+
 def test_project_mirror_collision_warns_and_allows_both_paths(tmp_path):
     import asyncio
     from remote_agent_service import RemoteAgentService

@@ -332,8 +332,23 @@ class RemoteAgentService:
                 continue
             metadata = self.controller.store.get_metadata(agent_id)
             question = metadata.get("operator_question")
-            if metadata.get("stop_reason") == "awaiting_command" and isinstance(question, str) and question.strip():
-                self._record_lifecycle_event("operator_question", agent_id, {"question": _bounded_event_text(question, 4000)})
+            active = metadata.get("stop_reason") == "awaiting_command" and isinstance(question, str) and bool(question.strip())
+            occurrences = Path(str(self.config.state_dir)) / "lifecycle-questions"
+            occurrences.mkdir(mode=0o700, parents=True, exist_ok=True)
+            marker = occurrences / f"{agent_id}.json"
+            previous = None
+            try:
+                previous = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            if not active:
+                marker.unlink(missing_ok=True)
+                continue
+            bounded = _bounded_event_text(question, 4000)
+            if isinstance(previous, dict) and previous.get("question") == bounded:
+                continue
+            self._record_lifecycle_event("operator_question", agent_id, {"question": bounded})
+            marker.write_text(json.dumps({"question": bounded}, ensure_ascii=False), encoding="utf-8")
 
     async def _history(self, request):
         history = await self.controller.get_history(request["agent_id"])

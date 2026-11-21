@@ -394,7 +394,13 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
                 (paths.mail_spool / folder).mkdir(mode=0o700, exist_ok=True)
             box = mailbox.Maildir(paths.mail_spool, create=True)
             try:
-                box.add(message)
+                message_id = message.get("Message-ID", "")
+                already_imported = any(
+                    stored.get("Message-ID", "") == message_id
+                    for _key, stored in box.iteritems()
+                ) if message_id else False
+                if not already_imported:
+                    box.add(message)
             finally:
                 box.close()
             await asyncio.to_thread(remote.acknowledge_event_mail, event["event_id"], message.get("Message-ID", ""))
