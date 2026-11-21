@@ -529,8 +529,35 @@ def test_halted_awaiting_command_reconciles_once_with_question_context(tmp_path)
     message = message_from_string(first[0]["message"], policy=policy.default)
     body = message.get_content()
     assert "State: halted" in body
-    assert "Reason: awaiting_command" in body
+    assert "Reason: Awaiting your command" in body
     assert "Should I proceed with the migration?" in body
+    assert "Preceding message / question:" in body
+    assert "\\\\n" not in body
+
+
+def test_service_restart_halt_message_is_clear_and_threaded(tmp_path):
+    from email import message_from_string, policy
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "halted"}))
+    service._record_lifecycle_event("start", "restart-agent", {"task": "Earlier task context"})
+    service._record_lifecycle_event("halt", "restart-agent", {"stop_reason": "service_restart", "question": "Continue the migration from step 3"})
+    events = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    halt = next(event for event in events if event["kind"] == "halt")
+    message = message_from_string(halt["message"], policy=policy.default)
+    body = message.get_content()
+    start = next(event for event in events if event["kind"] == "start")
+    start_message = message_from_string(start["message"], policy=policy.default)
+    assert message["In-Reply-To"] == start_message["Message-ID"]
+    assert "Service restarted" in body
+    assert "not awaiting a command" in body
+    assert "Continue the migration from step 3" in body
+    assert "\\\\n" not in body
 
 
 def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tmp_path):

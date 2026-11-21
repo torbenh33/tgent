@@ -319,6 +319,20 @@ class RemoteAgentService:
     async def _status(self, request):
         return await self.controller.get_status(request["agent_id"])
 
+    def _preceding_agent_message(self, agent_id: str) -> str | None:
+        """Return the final persisted conversation message as halt context."""
+        try:
+            history = self.controller.store.get_history(agent_id)
+        except (KeyError, OSError, ValueError):
+            return None
+        if not history:
+            return None
+        last = history[-1]
+        content = last.get("content") if isinstance(last, dict) else None
+        if isinstance(content, list):
+            content = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        return _bounded_event_text(content, 4000) if isinstance(content, str) and content.strip() else None
+
     def _record_waiting_questions(self) -> None:
         """Reconcile persisted operator questions into stable mail events."""
         state_root = getattr(self.controller.store, "state_root", None)
@@ -587,7 +601,7 @@ class RemoteAgentService:
         message_ids = []
         for index, message in enumerate(messages):
             old_id = message.get("Message-ID", "")
-            token = hashlib.sha256(f"{agent_id}:{version or 1}:{index}:{old_id}".encode()).hexdigest()[:32]
+            token = hashlib.sha256(f"{agent_id}:{version or 1}:{index}".encode()).hexdigest()[:32]
             new_id = f"<{token}@tgit-agent.local>"
             if message.get("Message-ID"):
                 message.replace_header("Message-ID", new_id)
@@ -702,7 +716,7 @@ class RemoteAgentService:
                     metadata = self.controller.store.get_metadata(agent_id)
                     revision = metadata.get("updated_at")
                     if metadata.get("state") == "halted" and revision is not None and (agent_id, revision) not in known_halts:
-                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": metadata.get("stop_reason"), "question": metadata.get("operator_question"), "state_revision": revision})
+                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": metadata.get("stop_reason") or "service_restart", "question": metadata.get("operator_question") or self._preceding_agent_message(agent_id), "state_revision": revision})
             for event_path in sorted(events_dir.glob("*.json")):
                 try:
                     event = json.loads(event_path.read_text(encoding="utf-8"))
@@ -740,10 +754,17 @@ class RemoteAgentService:
                         message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
                         details = event.get('details', {})
                         if event.get('kind') == 'halt':
-                            body = f"Event: halt\\nEvent ID: {event['event_id']}\\nTime: {event['event_time']}\\nAgent: {event['agent_id']}\\nState: {event.get('state')}\\nReason: {details.get('stop_reason') or 'worker exited'}\\n"
+                            reason = details.get("stop_reason")
+                            if reason == "awaiting_command":
+                                reason_text = "Awaiting your command"
+                            elif reason in {"service_restart", "service_restarted"}:
+                                reason_text = "Service restarted; agent was halted (not awaiting a command)"
+                            else:
+                                reason_text = reason or "Worker exited"
+                            body = f"Event: halt\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\nReason: {reason_text}\n"
                             if details.get('question'):
-                                body += f"Question:\\n{details['question']}\\n"
-                            body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\\n"
+                                body += f"Preceding message / question:\n{details['question']}\n"
+                            body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\n"
                         elif event.get('kind') == 'operator_question':
                             body = f"Agent {event['agent_id']} awaits your response.\n\nQuestion:\n{details.get('question', '')}\n\nReply using continue_agent for agent {event['agent_id']}; your message resumes the agent.\n"
                         else:
