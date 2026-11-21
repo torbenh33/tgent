@@ -210,7 +210,7 @@ class AgentController:
     def _validate_start_request(request: Any) -> tuple[list[dict[str, Any]], int, int]:
         if not isinstance(request, dict):
             raise AgentControllerError("start request must be an object")
-        allowed = {"schema_version", "task", "history", "limits", "name", "model", "reasoning_effort"}
+        allowed = {"schema_version", "task", "history", "limits", "name", "model", "reasoning_effort", "personality"}
         unknown = set(request) - allowed
         if unknown:
             raise AgentControllerError(f"Unknown start request field(s): {', '.join(sorted(unknown))}")
@@ -223,6 +223,9 @@ class AgentController:
         ):
             raise AgentControllerError("name must be a non-empty string of at most 100 characters without controls")
 
+        personality = request.get("personality", "default")
+        if not isinstance(personality, str) or not personality.strip():
+            raise AgentControllerError("personality must be a non-empty configured personality name")
         task = request.get("task")
         if task is not None and (not isinstance(task, str) or not task.strip()):
             raise AgentControllerError("task must be a non-empty string when provided")
@@ -284,6 +287,12 @@ class AgentController:
             if selected_project_root == self.project_root
             else load_project_config(selected_project_root)
         )
+        personalities = dict(getattr(self.project_config, "personalities", None) or {})
+        personalities.update(getattr(selected_project_config, "personalities", None) or {})
+        personality = request.get("personality", "default")
+        if personality != "default" and personality not in personalities:
+            raise AgentControllerError(f"Unknown personality {personality!r}; configure it in .agent-sandbox.toml [personalities]")
+        prompt = personalities.get(personality)
         agent_id = secrets.token_hex(16)
         local_mirror: Path | None = None
         if self.project_root is not None and selected_project_root == self.project_root:
@@ -380,6 +389,7 @@ class AgentController:
                     "AGENT_ID": agent_id,
                     "AGENT_BASE_COMMIT": snapshot.base_commit,
                     "PYTHONPATH": str(self.runtime_app_path),
+                    **({"AGENT_SYSTEM_PROMPT": prompt} if prompt is not None else {}),
                 },
                 runtime_layout=SandboxRuntimeLayout(
                     self.runtime_layout.mounts,

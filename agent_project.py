@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -34,6 +34,7 @@ class ProjectConfig:
     root: Path
     home_read_only: tuple[Path, ...] = ()
     home_read_write: tuple[Path, ...] = ()
+    personalities: dict[str, str] = field(default_factory=dict)
 
     @property
     def config_path(self) -> Path:
@@ -100,7 +101,7 @@ def load_project_config(
     except tomllib.TOMLDecodeError as err:
         raise ProjectConfigError(f"Invalid TOML in {config_path}: {err}") from err
 
-    _require_keys(data, {"version", "home"}, "top level")
+    _require_keys(data, {"version", "home", "personalities"}, "top level")
     version = data.get("version")
     if type(version) is not int or version != CONFIG_VERSION:
         raise ProjectConfigError(f"{config_path}: version must be {CONFIG_VERSION}")
@@ -117,7 +118,15 @@ def load_project_config(
             "Home path requested with conflicting read-only and read-write permissions: "
             f"{sorted(overlap)[0]}"
         )
-    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write)
+    personality_data = data.get("personalities", {})
+    if not isinstance(personality_data, dict):
+        raise ProjectConfigError(f"{config_path}: [personalities] must be a table")
+    personalities: dict[str, str] = {}
+    for name, prompt in personality_data.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(prompt, str) or not prompt.strip():
+            raise ProjectConfigError(f"{config_path}: personality names and prompt text must be non-empty strings")
+        personalities[name] = prompt
+    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write, personalities=personalities)
 
 
 def _require_keys(value: dict[str, Any], allowed: set[str], section: str) -> None:

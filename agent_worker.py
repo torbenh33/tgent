@@ -508,7 +508,8 @@ class AgentWorker:
                 tool_lines.append(f"- {name}: {description[:300]}")
             else:
                 tool_lines.append(f"- {name}")
-        system_prompt = SYSTEM_PROMPT + "\n\nAvailable tools:\n" + "\n".join(tool_lines)
+        base_prompt = os.environ.get("AGENT_SYSTEM_PROMPT", SYSTEM_PROMPT)
+        system_prompt = base_prompt + "\n\nAvailable tools:\n" + "\n".join(tool_lines)
         allowed = {"role", "content", "name", "tool_calls", "tool_call_id"}
         clean_history = [
             {key: value for key, value in message.items() if key in allowed}

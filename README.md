@@ -84,7 +84,7 @@ The MCP server uses the directory from which it is launched as its project root.
 ## Common workflow
 
 1. Launch the controller from a Git project and configure its model endpoint and tool allowlist.
-2. Use the `start_agent` tool with a request containing `schema_version: 1` and a task; optional fields include a name, history and limits.
+2. Use the `start_agent` tool with a request containing `schema_version: 1` and a task; optional fields include a name, history, limits, and a configured personality.
 3. Call `list_remote_agents` for all agent metadata plus the cached `history_summary` field (null until summarized); call `summarize_agent_history` on demand. Cached summaries are persisted per agent and invalidated automatically whenever history is appended.
 4. Review the generated commits/patch series before applying them to the main project.
 5. Use `list_agents_requiring_attention` to find waiting agents and all submitted patches. `reap_agents(agent_ids)` is limited to stopped/failed agents without submissions; submitted patches and awaiting-review agents are explicitly excluded to preserve review artifacts. For an inactive submission, use `nack_agent_patch(agent_id, reason=None)` to record an operator rejection (distinct from `acknowledge_agent_patch_applied`). Rejection retains submitted metadata and artifacts; it permits later reaping of the controller snapshot/state. Live agents must first be stopped.
@@ -96,6 +96,17 @@ When `import_pending_remote_agent_patches` imports a newly submitted patch for a
 ## Local Mutt review mail
 
 The wrapper installed with `python mcp_tgit_review.py --install-mutt-sendmail PATH` opens the local review Maildir and captures outgoing review mail locally; it does not send mail through SMTP. It also runs Mutt with `copy=no` and `record=""` so outgoing review messages are not saved to the account's sent-mail folder, which may be synced to a mail provider. Re-run the installer to update an existing wrapper after changing these settings.
+
+## Agent personalities
+
+Personalities are inline prompt text configured under `[personalities]` in `.agent-sandbox.toml` at the project root. The default personality is the existing built-in worker prompt and needs no configuration. Configure deployment-wide personalities in the controller project's TOML; a started repository's TOML entries override entries with the same name. Select one with `personality = "reviewer"` in a start request. Unknown names are rejected. Prompt text is TOML string content, never a path; requests cannot provide arbitrary prompt files.
+
+```toml
+version = 1
+
+[personalities]
+reviewer = "Be especially careful to identify correctness and security risks before suggesting changes."
+```
 
 ## Tests
 

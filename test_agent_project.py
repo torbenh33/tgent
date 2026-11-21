@@ -15,6 +15,18 @@ from agent_project import (
 )
 
 
+def test_load_personality_table_and_validate_malformed(tmp_path: Path) -> None:
+    _write_config(tmp_path, '''version = 1
+[personalities]
+review = "Check risks"
+''')
+    config = load_project_config(tmp_path)
+    assert config.personalities == {"review": "Check risks"}
+    _write_config(tmp_path, "version = 1\n[personalities]\nreview = 4\n")
+    with pytest.raises(ProjectConfigError, match="personality"):
+        load_project_config(tmp_path)
+
+
 def _write_config(root: Path, text: str) -> None:
     (root / ".agent-sandbox.toml").write_text(text, encoding="utf-8")
 
