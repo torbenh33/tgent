@@ -642,10 +642,31 @@ class RemoteAgentService:
                 submissions.append({**generated, "version": version, "agent_id": agent_id})
             except Exception as err:
                 submissions.append({"agent_id": raw.get("agent_id") if isinstance(raw, dict) else None, "version": version, "error": str(err)})
-        self._record_waiting_questions()
         events = []
         events_dir = Path(str(self.config.state_dir)) / "lifecycle-events"
+        events_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if events_dir.is_dir():
+            # Discover natural worker halts from durable metadata (worker exit
+            # does not pass through the explicit stop handler). updated_at is
+            # the persisted state-entry version and keeps reconciliation stable.
+            known_halts = set()
+            for candidate in events_dir.glob("*.json"):
+                try:
+                    prior = json.loads(candidate.read_text(encoding="utf-8"))
+                    if prior.get("kind") == "halt":
+                        known_halts.add((prior.get("agent_id"), prior.get("details", {}).get("state_revision")))
+                except (OSError, ValueError):
+                    continue
+            state_root = getattr(self.controller.store, "state_root", None)
+            if state_root is not None:
+                for metadata_path in Path(state_root).glob("*/metadata.json"):
+                    if metadata_path.is_symlink() or not metadata_path.is_file():
+                        continue
+                    agent_id = metadata_path.parent.name
+                    metadata = self.controller.store.get_metadata(agent_id)
+                    revision = metadata.get("updated_at")
+                    if metadata.get("state") == "halted" and revision is not None and (agent_id, revision) not in known_halts:
+                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": metadata.get("stop_reason"), "question": metadata.get("operator_question"), "state_revision": revision})
             for event_path in sorted(events_dir.glob("*.json")):
                 try:
                     event = json.loads(event_path.read_text(encoding="utf-8"))
@@ -682,7 +703,12 @@ class RemoteAgentService:
                         message["Date"] = email.utils.formatdate(event_timestamp, localtime=True)
                         message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
                         details = event.get('details', {})
-                        if event.get('kind') == 'operator_question':
+                        if event.get('kind') == 'halt':
+                            body = f"Event: halt\\nEvent ID: {event['event_id']}\\nTime: {event['event_time']}\\nAgent: {event['agent_id']}\\nState: {event.get('state')}\\nReason: {details.get('stop_reason') or 'worker exited'}\\n"
+                            if details.get('question'):
+                                body += f"Question:\\n{details['question']}\\n"
+                            body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\\n"
+                        elif event.get('kind') == 'operator_question':
                             body = f"Agent {event['agent_id']} awaits your response.\n\nQuestion:\n{details.get('question', '')}\n\nReply using continue_agent for agent {event['agent_id']}; your message resumes the agent.\n"
                         else:
                             body = f"Event: {event['kind']}\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event['state']}\n"

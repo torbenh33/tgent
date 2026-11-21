@@ -497,6 +497,33 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     assert next(item for item in v2["submissions"] if item["version"] == 2).get("error")
 
 
+def test_halted_awaiting_command_reconciles_once_with_question_context(tmp_path):
+    from email import message_from_string, policy
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    agent_dir = state / "mua-agent"
+    agent_dir.mkdir(parents=True)
+    (state / "submissions").mkdir()
+    metadata = {"agent_id": "mua-agent", "state": "halted", "stop_reason": "awaiting_command", "operator_question": "Should I proceed with the migration?", "updated_at": 123.5}
+    (agent_dir / "metadata.json").write_text(json.dumps(metadata))
+    store = SimpleNamespace(state_root=state, get_metadata=lambda agent_id: json.loads((state / agent_id / "metadata.json").read_text()))
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=store)
+
+    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    assert len(first) == len(second) == 1
+    assert first[0]["event_id"] == second[0]["event_id"]
+    message = message_from_string(first[0]["message"], policy=policy.default)
+    body = message.get_content()
+    assert "State: halted" in body
+    assert "Reason: awaiting_command" in body
+    assert "Should I proceed with the migration?" in body
+
+
 def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tmp_path):
     from email import message_from_string, policy
     from types import SimpleNamespace
