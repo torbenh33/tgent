@@ -593,11 +593,10 @@ def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tm
     for stop in stops:
         linked_start = starts_by_id[stop["parent_event_id"]]
         assert messages[stop["event_id"]]["In-Reply-To"] == messages[linked_start["event_id"]]["Message-ID"]
-    continuation_stop = next(stop for stop in stops if stop["event_id"] == continuation["parent_event_id"])
-    assert messages[continuation["event_id"]]["In-Reply-To"] == messages[continuation_stop["event_id"]]["Message-ID"]
+    assert continuation["parent_event_id"] == starts[0]["event_id"]
+    assert messages[continuation["event_id"]]["In-Reply-To"] == messages[starts[0]["event_id"]]["Message-ID"]
     assert messages[continuation["event_id"]]["References"].split() == [
         messages[starts[0]["event_id"]]["Message-ID"],
-        messages[stops[0]["event_id"]]["Message-ID"],
     ]
     assert event_records[stops[-1]["event_id"]]["parent_event_id"] == starts[-1]["event_id"]
 

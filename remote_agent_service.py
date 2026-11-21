@@ -414,10 +414,10 @@ class RemoteAgentService:
         parent_event_id = None
         if kind in {"stop", "halt"}:
             parent_event_id = start_event_id
-        elif kind == "continuation" and latest and latest.get("kind") in {"stop", "halt"}:
-            # A continuation references the stop it resumes, not every event
-            # associated with the agent.
-            parent_event_id = latest.get("event_id")
+        elif kind == "continuation":
+            # Continuations belong to the current lifecycle occurrence and
+            # reply directly to its start message, not the most recent stop.
+            parent_event_id = start_event_id
         event_time = datetime.now(timezone.utc)
         if latest:
             try:
