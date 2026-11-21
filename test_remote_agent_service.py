@@ -497,6 +497,48 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     assert next(item for item in v2["submissions"] if item["version"] == 2).get("error")
 
 
+def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tmp_path):
+    from email import message_from_string, policy
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "running"}))
+
+    service._record_lifecycle_event("start", "agent-thread", {"task": "first"})
+    service._record_lifecycle_event("stop", "agent-thread", {})
+    service._record_lifecycle_event("continuation", "agent-thread", {})
+    service._record_lifecycle_event("stop", "agent-thread", {})
+    # A new start starts a new occurrence; its stop must not join the first.
+    service._record_lifecycle_event("start", "agent-thread", {"task": "second"})
+    service._record_lifecycle_event("stop", "agent-thread", {})
+
+    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    assert len(first) == 6
+    assert [event["message"] for event in first] == [event["message"] for event in second]
+    messages = {event["event_id"]: message_from_string(event["message"], policy=policy.default) for event in first}
+    event_records = {event["event_id"]: event for event in first}
+    starts = [event for event in first if event["kind"] == "start"]
+    stops = [event for event in first if event["kind"] == "stop"]
+    continuation = next(event for event in first if event["kind"] == "continuation")
+    assert len({messages[event["event_id"]]["Message-ID"] for event in first}) == 6
+    starts_by_id = {event["event_id"]: event for event in starts}
+    for stop in stops:
+        linked_start = starts_by_id[stop["parent_event_id"]]
+        assert messages[stop["event_id"]]["In-Reply-To"] == messages[linked_start["event_id"]]["Message-ID"]
+    continuation_stop = next(stop for stop in stops if stop["event_id"] == continuation["parent_event_id"])
+    assert messages[continuation["event_id"]]["In-Reply-To"] == messages[continuation_stop["event_id"]]["Message-ID"]
+    assert messages[continuation["event_id"]]["References"].split() == [
+        messages[starts[0]["event_id"]]["Message-ID"],
+        messages[stops[0]["event_id"]]["Message-ID"],
+    ]
+    assert event_records[stops[-1]["event_id"]]["parent_event_id"] == starts[-1]["event_id"]
+
+
 def test_project_mirror_collision_warns_and_allows_both_paths(tmp_path):
     import asyncio
     from remote_agent_service import RemoteAgentService

@@ -365,12 +365,41 @@ class RemoteAgentService:
         details = {key: (_bounded_event_text(value, 4000) if isinstance(value, str) else value) for key, value in details.items()}
         events_dir = Path(str(self.config.state_dir)) / "lifecycle-events"
         events_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        event_id = hashlib.sha256(f"{kind}:{agent_id}:{json.dumps(details, sort_keys=True)}".encode()).hexdigest()
-        path = events_dir / f"{event_id}.json"
-        if path.exists():
-            return
+        # Each invocation is an occurrence: identical continuation/stop actions
+        # must not collapse into one durable event. Persist once, then fetches
+        # reuse this event's ID and serialized message.
+        event_id = secrets.token_hex(16)
         status = self.controller.store.get_metadata(agent_id)
-        event = {"event_id": event_id, "kind": kind, "agent_id": agent_id, "event_time": datetime.now(timezone.utc).isoformat(), "state": status.get("state"), "details": details}
+        previous = []
+        for candidate in events_dir.glob("*.json"):
+            try:
+                stored = json.loads(candidate.read_text(encoding="utf-8"))
+                if stored.get("agent_id") == agent_id:
+                    previous.append(stored)
+            except (OSError, ValueError):
+                continue
+        previous.sort(key=lambda item: item.get("event_time", ""))
+        latest = previous[-1] if previous else None
+        active_start = next((item for item in reversed(previous) if item.get("kind") == "start"), None)
+        start_event_id = event_id if kind == "start" else (active_start.get("event_id") if active_start else None)
+        parent_event_id = None
+        if kind in {"stop", "halt"}:
+            parent_event_id = start_event_id
+        elif kind == "continuation" and latest and latest.get("kind") in {"stop", "halt"}:
+            # A continuation references the stop it resumes, not every event
+            # associated with the agent.
+            parent_event_id = latest.get("event_id")
+        event_time = datetime.now(timezone.utc)
+        if latest:
+            try:
+                prior_time = datetime.fromisoformat(latest["event_time"])
+                if event_time <= prior_time:
+                    from datetime import timedelta
+                    event_time = prior_time + timedelta(microseconds=1)
+            except (KeyError, TypeError, ValueError):
+                pass
+        event = {"event_id": event_id, "kind": kind, "agent_id": agent_id, "event_time": event_time.isoformat(), "state": status.get("state"), "details": details, "start_event_id": start_event_id, "parent_event_id": parent_event_id}
+        path = events_dir / f"{event_id}.json"
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, path)
@@ -625,9 +654,32 @@ class RemoteAgentService:
                     if "message" not in event:
                         message = email.message.EmailMessage()
                         message["Message-ID"] = f"<{event['event_id']}@tgit-agent.local>"
+                        events_by_id = {}
+                        for related_path in events_dir.glob("*.json"):
+                            try:
+                                related = json.loads(related_path.read_text(encoding="utf-8"))
+                                events_by_id[related.get("event_id")] = related
+                            except (OSError, ValueError):
+                                continue
+                        parent_id = event.get("parent_event_id")
+                        if parent_id:
+                            parent = events_by_id.get(parent_id)
+                            if parent:
+                                parent_mid = f"<{parent_id}@tgit-agent.local>"
+                                message["In-Reply-To"] = parent_mid
+                                ancestry = []
+                                start_id = event.get("start_event_id")
+                                if start_id and start_id != parent_id:
+                                    ancestry.append(f"<{start_id}@tgit-agent.local>")
+                                ancestry.append(parent_mid)
+                                message["References"] = " ".join(ancestry)
                         message["From"] = "agent <agent@localhost>"
                         message["To"] = "operator"
-                        message["Date"] = email.utils.formatdate(localtime=True)
+                        try:
+                            event_timestamp = datetime.fromisoformat(event["event_time"]).timestamp()
+                        except (KeyError, TypeError, ValueError):
+                            event_timestamp = 0
+                        message["Date"] = email.utils.formatdate(event_timestamp, localtime=True)
                         message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
                         details = event.get('details', {})
                         if event.get('kind') == 'operator_question':
@@ -643,6 +695,7 @@ class RemoteAgentService:
                     events.append(event)
                 except Exception as err:
                     events.append({"event_id": event_path.stem, "error": str(err)})
+        events.sort(key=lambda item: item.get("event_time", ""))
         return {"submissions": submissions, "events": events}
 
     async def _dispatch(self, message: object) -> dict[str, object]:
