@@ -532,7 +532,7 @@ def test_halted_awaiting_command_reconciles_once_with_question_context(tmp_path)
     assert "Reason: Awaiting your command" in body
     assert "Should I proceed with the migration?" in body
     assert "Preceding message / question:" in body
-    assert "\\\\n" not in body
+    assert "\\n" not in body
 
 
 def test_service_restart_halt_message_is_clear_and_threaded(tmp_path):
@@ -557,7 +557,8 @@ def test_service_restart_halt_message_is_clear_and_threaded(tmp_path):
     assert "Service restarted" in body
     assert "not awaiting a command" in body
     assert "Continue the migration from step 3" in body
-    assert "\\\\n" not in body
+    assert "\\n" not in body
+
 
 
 def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tmp_path):
