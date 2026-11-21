@@ -243,6 +243,16 @@ def test_submit_patch_generates_and_stores_mbox_without_local_review_export(
     # Version gaps are intentional: explicit v3 is accepted without v2.
     third = submit(followup, "Version three", version=3)
     assert third["version"] == 3
+    abbreviated = submit(head[:7], "Short hash submission", version=4)
+    assert abbreviated["commit_id"] == head
+    assert git("rev-parse", abbreviated["ref"], cwd=mirror) == head
+    with pytest.raises(RuntimeError, match="hexadecimal"):
+        submit("not-a-hash", "invalid", version=5)
+    with pytest.raises(RuntimeError, match="does not identify a commit"):
+        submit("f" * 40, "missing", version=5)
+    tree = git("rev-parse", f"{head}^{{tree}}")
+    with pytest.raises(RuntimeError, match="does not identify a commit"):
+        submit(tree, "tree object", version=5)
     assert review_mail.read_bytes() == b"operator review mail\n"
 
 
@@ -289,7 +299,7 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     assert saved["cover_letter_message"] == "Please review this change."
 
     service.controller.store.get_metadata = lambda _agent_id: registered
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError, match="does not identify a commit"):
         asyncio.run(service._submit_patch_protocol({
             "agent_id": "agent-fail", "base_commit": "base-sha", "head_commit": "f" * 40,
             "cover_letter_message": "will fail",

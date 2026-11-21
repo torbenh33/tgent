@@ -213,16 +213,30 @@ class RemoteAgentService:
         agent_id = request["agent_id"]
         metadata = self.controller.store.get_metadata(agent_id)
         head = request["head_commit"]
-        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", head):
-            raise RuntimeError("head_commit must be a full object id")
-        if head.lower() == request["base_commit"].lower():
-            raise RuntimeError("head_commit must differ from base_commit; submit at least one commit")
+        if not isinstance(head, str) or not re.fullmatch(r"[0-9a-fA-F]{4,64}", head):
+            raise RuntimeError("head_commit must be a hexadecimal full or abbreviated object id (at least 4 characters)")
         if metadata.get("base_commit") != request["base_commit"]:
             raise RuntimeError("base_commit does not match registered agent")
         snapshot_path = Path(metadata["snapshot_project"])
         snapshot_root = Path(metadata["snapshot_root"])
         if snapshot_path.is_symlink() or snapshot_root.is_symlink() or snapshot_path.parent != snapshot_root:
             raise RuntimeError("Unsafe service-managed agent work repository path")
+        try:
+            resolved = subprocess.run(
+                ("git", "-C", str(snapshot_path), "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"),
+                check=True, capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+        except subprocess.CalledProcessError as exc:
+            detail = exc.stderr.strip()
+            if "ambiguous" in detail.lower():
+                raise RuntimeError(f"head_commit is ambiguous in the registered agent repository: {head}") from exc
+            raise RuntimeError(f"head_commit does not identify a commit in the registered agent repository: {head}") from exc
+        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", resolved):
+            raise RuntimeError("Resolved head_commit is not a valid object id")
+        request = {**request, "head_commit": resolved.lower()}
+        head = resolved
+        if head.lower() == request["base_commit"].lower():
+            raise RuntimeError("head_commit must differ from base_commit; submit at least one commit")
         snapshot = type("SubmissionSnapshot", (), {"root": snapshot_root, "project_root": snapshot_path, "base_commit": metadata["base_commit"]})()
         # Do not permit the caller to supply source or destination: both derive
         # solely from the registered agent and service project configuration.
