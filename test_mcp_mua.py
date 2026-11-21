@@ -1,0 +1,72 @@
+import mailbox
+from pathlib import Path
+import pytest
+import mcp_mua
+
+@pytest.fixture
+def maildir(tmp_path, monkeypatch):
+    path=tmp_path/"mail"; box=mailbox.Maildir(path, create=True)
+    monkeypatch.setattr(mcp_mua, "_maildir", path)
+    return box
+
+def add(box, mid, subject="test"):
+    return box.add(f"Message-ID: {mid}\nFrom: sender@example.com\nSubject: {subject}\nContent-Type: text/plain; charset=utf-8\n\nbody\n")
+
+def listing(**kwargs): return mcp_mua.read_all_new_mail(**kwargs)
+
+def test_read_and_single_ack(maildir):
+    key=add(maildir,"<one@example>")
+    assert [m["message_id"] for m in listing()["messages"]]==["<one@example>"]
+    assert listing()["messages"]
+    assert mcp_mua.acknowledge_mail(message_id="<one@example>")["status"]=="ok"
+    assert listing()["messages"]==[]
+    assert "S" in maildir.get_flags(key)
+
+def test_cur_seen_and_unseen_filter(maildir):
+    seen=add(maildir,"<seen@example>"); unseen=add(maildir,"<unseen@example>")
+    maildir.set_flags(seen,"S")
+    result=listing()
+    assert [m["message_id"] for m in result["messages"]]==["<unseen@example>"]
+    # Cur itself does not imply acknowledged.
+    assert maildir.get_flags(unseen)==""
+
+def test_bulk_repeat_ack(maildir):
+    add(maildir,"<a@example>"); add(maildir,"<b@example>")
+    ack=mcp_mua.acknowledge_mail(message_ids=["<a@example>","<b@example>"])
+    assert ack["status"]=="ok"
+    assert listing()["messages"]==[]
+    assert mcp_mua.acknowledge_mail(message_ids=["<a@example>","<b@example>"])["status"]=="ok"
+
+def test_ack_read_after_seen_again_is_idempotent(maildir):
+    add(maildir,"<x@example>")
+    mcp_mua.acknowledge_mail(message_id="<x@example>")
+    assert listing()["total"]==0
+    assert mcp_mua.acknowledge_mail(message_id="<x@example>")["status"]=="ok"
+
+def test_maildir_isolation(tmp_path, monkeypatch):
+    paths=[]
+    for name,mid in (("one","<one@example>"),("two","<two@example>")):
+        box=mailbox.Maildir(tmp_path/name,create=True); add(box,mid); paths.append((box,mid))
+    monkeypatch.setattr(mcp_mua,"_maildir",tmp_path/"one")
+    assert [m["message_id"] for m in listing()["messages"]]==["<one@example>"]
+    mcp_mua.acknowledge_mail(message_id="<one@example>")
+    monkeypatch.setattr(mcp_mua,"_maildir",tmp_path/"two")
+    assert [m["message_id"] for m in listing()["messages"]]==["<two@example>"]
+
+def test_malformed_and_missing_id_fallback(maildir):
+    key=maildir.add("Subject: no id\n\nbody")
+    next(path for folder in ("new", "cur") for path in (Path(maildir._path) / folder).iterdir() if key in path.name).write_bytes(b"not a header\nSubject: bad\n\nbody")
+    result=listing()
+    assert len(result["malformed"])==1
+    # Deterministic identity for valid messages lacking Message-ID.
+    valid=maildir.add("Subject: fallback\n\nbody")
+    first=listing()["messages"]
+    item=next(x for x in first if x["maildir_key"]==valid)
+    assert item["message_id"].startswith("sha256:")
+    assert next(x for x in listing()["messages"] if x["maildir_key"]==valid)["message_id"]==item["message_id"]
+
+def test_pagination(maildir):
+    add(maildir,"<a@example>"); add(maildir,"<b@example>")
+    first=listing(limit=1)
+    assert first["has_more"] and len(first["messages"])==1
+    assert listing(limit=1,offset=1)["messages"][0]["message_id"] != first["messages"][0]["message_id"]

@@ -16,6 +16,10 @@ For migration/comparison, treat these definitions as the checked-in behavioral b
 - Patch series can be exported for review rather than silently integrated.
 - Optional remote deployment and versioned runtime preparation.
 
+## Standalone Maildir MUA MCP server
+
+Install the package and run `tgit-mail-mua --maildir /path/to/Maildir` (or `python -m mcp_mua --maildir ...`) as a separate MCP server. The Maildir path is required; the server will not create a missing mailbox. `list_new_mail` returns unacknowledged messages from both `new/` and `cur/` (including messages already seen by another mail client); reading never changes mailbox state. `acknowledge_mail` accepts one stable `message_id` or a list `message_ids` for bulk acknowledgement. Acknowledgement atomically moves a message from `new/` to `cur/` with the standard `S` flag; repeated acknowledgements succeed. Message-ID is the identity where present, otherwise `sha256:<digest>` of raw message bytes. A mailbox lock serializes this server's scans and mutations; Maildir producers must use normal atomic Maildir delivery. Malformed files are skipped and reported. The default listing limit is 100; pass `limit` and `offset` for pagination. This MUA only reads/marks local mail and does not send messages or expand recipients.
+
 ## Data flow and trust boundaries
 
 ```mermaid
