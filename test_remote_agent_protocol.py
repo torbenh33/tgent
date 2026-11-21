@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
+
+import jsonschema
 
 import pytest
 
@@ -15,6 +18,17 @@ from remote_agent_protocol import (
     RemoteProtocolError,
     validate_request,
 )
+
+
+def test_checked_in_schemas_are_parseable_and_validate_current_fixtures() -> None:
+    schema_dir = Path(__file__).parent / "schemas"
+    schemas = [json.loads(path.read_text()) for path in sorted(schema_dir.glob("*.schema.json"))]
+    assert len(schemas) == 3
+    for schema in schemas:
+        jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate({"schema_version": 1, "version": "app-current", "rsync_completed_at": "2025-01-01T00:00:00Z", "mounts": [{"source": "/app", "target": "/app"}], "symlinks": []}, schemas[2])
+    jsonschema.validate([{"role": "user", "content": "hello"}], schemas[0])
+    jsonschema.validate({"schema_version": 1, "request_id": "req-1", "operation": "status", "agent_id": "agent-1"}, schemas[1])
 
 
 def test_review_replies_request_validation():

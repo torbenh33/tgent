@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tgit-agent.invalid/schemas/runtime-manifest-v1.schema.json",
+  "title": "Sandbox runtime manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "rsync_completed_at",
+    "mounts",
+    "symlinks"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rsync_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "mounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "target"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "symlinks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target",
+          "link_target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "link_target": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

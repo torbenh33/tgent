@@ -1,5 +1,11 @@
 # tgit-agent
 
+## JSON Schema definitions
+
+Checked-in JSON Schema Draft 2020-12 definitions are in `schemas/`. `runtime-manifest-v1.schema.json` applies to the `manifest.json` written/read by `agent_sandbox.RuntimeManifest`; `agent-history-v1.schema.json` applies to the persisted `history.json` array (opaque message objects); `remote-agent-request-v1.schema.json` describes the documented common v1 remote request operations. Protocol schemas are versioned independently by `schema_version`; filenames carry the corresponding protocol version. The remote request schema is intentionally not a replacement for the complete operation allowlist in `remote_agent_protocol.validate_request`.
+
+For migration/comparison, treat these definitions as the checked-in behavioral baseline. A separate Pydantic evaluation should generate schemas from models and compare normalized constraints, requiredness, and additional-property behavior against these files; resolve differences against observed runtime validation and fixtures before changing either contract. These files do not alter runtime validation.
+
 `tgit-agent` provides Bubblewrap-isolated coding agents for Git projects, exposed through a FastMCP controller. The controller asks a configured language model to operate through tools in a worker sandbox; snapshots and submitted patch series let an operator review changes before integrating them. An optional remote-agent service can run the worker runtime on another host.
 
 ## Features
