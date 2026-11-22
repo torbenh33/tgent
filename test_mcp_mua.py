@@ -65,6 +65,20 @@ def test_malformed_and_missing_id_fallback(maildir):
     assert item["message_id"].startswith("sha256:")
     assert next(x for x in listing()["messages"] if x["maildir_key"]==valid)["message_id"]==item["message_id"]
 
+def test_explicit_maildir_overrides_default(tmp_path, monkeypatch):
+    default=mailbox.Maildir(tmp_path/"default",create=True); add(default,"<default@example>")
+    explicit=mailbox.Maildir(tmp_path/"explicit",create=True); add(explicit,"<explicit@example>")
+    monkeypatch.setattr(mcp_mua,"_maildir",Path(default._path))
+    assert [m["message_id"] for m in mcp_mua.read_all_new_mail(maildir=str(explicit._path))["messages"]]==["<explicit@example>"]
+    ack=mcp_mua.acknowledge_mail(maildir=str(explicit._path),message_id="<explicit@example>")
+    assert ack["status"]=="ok"
+    assert [m["message_id"] for m in listing()["messages"]]==["<default@example>"]
+
+def test_missing_maildir_and_invalid_explicit_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_mua,"_maildir",None)
+    assert mcp_mua.read_all_new_mail()["status"]=="error"
+    assert mcp_mua.read_all_new_mail(maildir=str(tmp_path/"missing"))["status"]=="error"
+
 def test_pagination(maildir):
     add(maildir,"<a@example>"); add(maildir,"<b@example>")
     first=listing(limit=1)

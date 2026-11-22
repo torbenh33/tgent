@@ -8,9 +8,14 @@ from fastmcp import FastMCP
 mcp = FastMCP("tgit-mail-mua")
 _maildir: Path | None = None
 _ID_RE = re.compile(r"<[^<>\s]+>")
-def _locked_maildir():
-    if _maildir is None: raise RuntimeError("Maildir has not been configured")
-    fd=os.open(_maildir/".mcp-mua.lock", os.O_CREAT|os.O_RDWR, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); return fd
+def _resolve_maildir(maildir: str | None) -> Path:
+    path = Path(maildir).expanduser().resolve() if maildir is not None else _maildir
+    if path is None: raise ValueError("maildir must be provided or configured with --maildir")
+    if not all((path / name).is_dir() for name in ("new", "cur", "tmp")):
+        raise ValueError("Maildir must already contain new/, cur/, and tmp/")
+    return path
+def _locked_maildir(path: Path):
+    fd=os.open(path/".mcp-mua.lock", os.O_CREAT|os.O_RDWR, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); return fd
 def _identity(message, raw):
     value=str(message.get("Message-ID", "")).strip()
     return value if _ID_RE.fullmatch(value) else "sha256:"+hashlib.sha256(raw).hexdigest()
@@ -23,8 +28,8 @@ def _body(message):
             payload=part.get_payload(decode=True)
             if payload is not None: bodies.append(payload.decode(part.get_content_charset() or "utf-8", "replace"))
     return "\n".join(bodies)
-def _scan(include_seen=False):
-    box=mailbox.Maildir(str(_maildir), create=False); messages=[]; malformed=[]
+def _scan(path, include_seen=False):
+    box=mailbox.Maildir(str(path), create=False); messages=[]; malformed=[]
     for key in sorted(box.keys()):
         try:
             with box.get_file(key) as stream: raw=stream.read()
@@ -36,37 +41,43 @@ def _scan(include_seen=False):
         except (OSError, KeyError, email.errors.MessageError, ValueError) as exc: malformed.append({"key":key,"error":str(exc)})
     return (messages if include_seen else [item for item in messages if not item["seen"]]),malformed
 @mcp.tool()
-def read_all_new_mail(limit:int=100, offset:int=0)->dict[str,Any]:
+def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0)->dict[str,Any]:
     """Read all unacknowledged new/ and unseen cur/ messages without changing state."""
     if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=1000: return {"status":"error","message":"limit must be an integer from 1 to 1000"}
     if not isinstance(offset,int) or isinstance(offset,bool) or offset<0: return {"status":"error","message":"offset must be a nonnegative integer"}
-    fd=_locked_maildir()
+    try: path = _resolve_maildir(maildir)
+    except ValueError as exc: return {"status":"error","message":str(exc)}
+    fd=_locked_maildir(path)
     try:
-        messages,malformed=_scan(); start=min(offset,len(messages))
+        messages,malformed=_scan(path); start=min(offset,len(messages))
         return {"status":"ok","messages":messages[start:start+limit],"total":len(messages),"offset":offset,"limit":limit,"has_more":start+limit<len(messages),"malformed":malformed}
     finally: os.close(fd)
 @mcp.tool()
-def acknowledge_mail(message_id:str="", message_ids:list[str]|None=None)->dict[str,Any]:
+def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:list[str]|None=None)->dict[str,Any]:
     """Explicitly mark one or many stable message IDs as Seen; safe to repeat."""
     requested=list(message_ids) if message_ids is not None else ([message_id] if message_id else [])
     if not requested or any(not isinstance(x,str) or not x for x in requested): return {"status":"error","message":"Provide a message_id or non-empty message_ids"}
     if len(requested)>1000: return {"status":"error","message":"At most 1000 IDs can be acknowledged at once"}
-    fd=_locked_maildir()
+    try: path = _resolve_maildir(maildir)
+    except ValueError as exc: return {"status":"error","message":str(exc)}
+    fd=_locked_maildir(path)
     try:
-        messages,_=_scan(include_seen=True); by_id={}
+        messages,_=_scan(path, include_seen=True); by_id={}
         for item in messages: by_id.setdefault(item["message_id"],[]).append(item)
         requested=list(dict.fromkeys(requested)); unknown=sorted(set(requested)-by_id.keys())
         if unknown: return {"status":"error","message":"Unknown or already acknowledged message IDs","unknown_message_ids":unknown,"acknowledged_message_ids":[]}
-        box=mailbox.Maildir(str(_maildir),create=False)
+        box=mailbox.Maildir(str(path),create=False)
         for mid in requested:
             for item in by_id[mid]:
                 if not item["seen"]: box.set_flags(item["maildir_key"],"S")
         return {"status":"ok","acknowledged_message_ids":requested}
     finally: os.close(fd)
 def main():
-    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument("--maildir",required=True,help="Existing Maildir path"); args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument("--maildir",help="Default existing Maildir path (can be overridden per tool call)"); args=parser.parse_args()
     global _maildir
-    _maildir=Path(args.maildir).expanduser().resolve()
-    if not all((_maildir/name).is_dir() for name in ("new","cur","tmp")): parser.error("Maildir must already contain new/, cur/, and tmp/")
+    _maildir=Path(args.maildir).expanduser().resolve() if args.maildir else None
+    if _maildir is not None:
+        try: _resolve_maildir(str(_maildir))
+        except ValueError as exc: parser.error(str(exc))
     mcp.run()
 if __name__=="__main__": main()
