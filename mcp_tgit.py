@@ -363,15 +363,20 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
             if current_refspecs and current_refspecs not in ([expected_refspec], ["+refs/heads/*:refs/remotes/tgit-submissions/*"]):
                 return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} has conflicting fetch refspecs; refusing to overwrite them.", "refspecs": current_refspecs}
             if known_bad:
-                _git_command(repo, ["remote", "set-url", SUBMISSION_REMOTE_NAME, expected_url])
-            _git_command(repo, ["config", "--unset-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch"])
-            configured = _git_command(repo, ["config", "--add", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
+                repaired = _git_command(repo, ["remote", "set-url", SUBMISSION_REMOTE_NAME, expected_url])
+                if repaired.returncode:
+                    return {"status": "error", "message": "Failed to repair submission remote URL.", "stderr": repaired.stderr}
+            configured = _git_command(repo, ["config", "--replace-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
             if configured.returncode:
                 return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
             return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": current_url == expected_url and current_refspecs == [expected_refspec]}
-        added = _git_command(repo, ["remote", "add", SUBMISSION_REMOTE_NAME, expected_url, expected_refspec])
+        added = _git_command(repo, ["remote", "add", SUBMISSION_REMOTE_NAME, expected_url])
         if added.returncode:
             return {"status": "error", "message": "Failed to configure submission remote.", "stderr": added.stderr}
+        configured = _git_command(repo, ["config", "--replace-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
+        if configured.returncode:
+            _git_command(repo, ["remote", "remove", SUBMISSION_REMOTE_NAME])
+            return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
         return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": False}
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
