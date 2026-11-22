@@ -1,13 +1,36 @@
 #!/usr/bin/env python3
 """Standalone read/acknowledge MCP tools for an existing Maildir."""
 from __future__ import annotations
-import argparse, email, email.policy, fcntl, hashlib, mailbox, os, re
+import argparse, email, email.policy, fcntl, hashlib, json, mailbox, os, re
 from pathlib import Path
 from typing import Any
 from fastmcp import FastMCP
 mcp = FastMCP("tgit-mail-mua")
 _maildir: Path | None = None
 _ID_RE = re.compile(r"<[^<>\s]+>")
+def _known_patch_ids() -> set[str]:
+    """Load exported patch/cover-letter IDs from review manifests."""
+    root = Path(os.environ.get("TGIT_REVIEW_STATE_DIR") or Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "tgit-review").expanduser()
+    result: set[str] = set()
+    for file in (root / "series").glob("*/manifest.json"):
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            for revision in data.get("revisions", []) if isinstance(data, dict) else []:
+                if isinstance(revision, dict) and isinstance(revision.get("patch_message_ids"), list):
+                    result.update(x for x in revision["patch_message_ids"] if isinstance(x, str) and _ID_RE.fullmatch(x))
+        except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
+            continue
+    return result
+
+def _visible(messages, include_unmatched=False):
+    if include_unmatched: return messages
+    known = _known_patch_ids()
+    visible = []
+    for item in messages:
+        thread = set(_ID_RE.findall(item["in_reply_to"] + " " + item["references"]))
+        if thread & known and item["message_id"] not in known: visible.append(item)
+    return visible
+
 def _resolve_maildir(maildir: str | None) -> Path:
     path = Path(maildir).expanduser().resolve() if maildir is not None else _maildir
     if path is None: raise ValueError("maildir must be provided or configured with --maildir")
@@ -41,20 +64,20 @@ def _scan(path, include_seen=False):
         except (OSError, KeyError, email.errors.MessageError, ValueError) as exc: malformed.append({"key":key,"error":str(exc)})
     return (messages if include_seen else [item for item in messages if not item["seen"]]),malformed
 @mcp.tool()
-def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0)->dict[str,Any]:
-    """Read all unacknowledged new/ and unseen cur/ messages without changing state."""
+def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0, include_unmatched:bool=False)->dict[str,Any]:
+    """Read matching review replies; include_unmatched opts into standalone Maildir use."""
     if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=1000: return {"status":"error","message":"limit must be an integer from 1 to 1000"}
     if not isinstance(offset,int) or isinstance(offset,bool) or offset<0: return {"status":"error","message":"offset must be a nonnegative integer"}
     try: path = _resolve_maildir(maildir)
     except ValueError as exc: return {"status":"error","message":str(exc)}
     fd=_locked_maildir(path)
     try:
-        messages,malformed=_scan(path); start=min(offset,len(messages))
+        messages,malformed=_scan(path); messages=_visible(messages, include_unmatched); start=min(offset,len(messages))
         return {"status":"ok","messages":messages[start:start+limit],"total":len(messages),"offset":offset,"limit":limit,"has_more":start+limit<len(messages),"malformed":malformed}
     finally: os.close(fd)
 @mcp.tool()
-def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:list[str]|None=None)->dict[str,Any]:
-    """Explicitly mark one or many stable message IDs as Seen; safe to repeat."""
+def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:list[str]|None=None, include_unmatched:bool=False)->dict[str,Any]:
+    """Mark matching review replies Seen; include_unmatched enables standalone use."""
     requested=list(message_ids) if message_ids is not None else ([message_id] if message_id else [])
     if not requested or any(not isinstance(x,str) or not x for x in requested): return {"status":"error","message":"Provide a message_id or non-empty message_ids"}
     if len(requested)>1000: return {"status":"error","message":"At most 1000 IDs can be acknowledged at once"}
@@ -62,7 +85,7 @@ def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:
     except ValueError as exc: return {"status":"error","message":str(exc)}
     fd=_locked_maildir(path)
     try:
-        messages,_=_scan(path, include_seen=True); by_id={}
+        messages,_=_scan(path, include_seen=True); messages=_visible(messages, include_unmatched); by_id={}
         for item in messages: by_id.setdefault(item["message_id"],[]).append(item)
         requested=list(dict.fromkeys(requested)); unknown=sorted(set(requested)-by_id.keys())
         if unknown: return {"status":"error","message":"Unknown or already acknowledged message IDs","unknown_message_ids":unknown,"acknowledged_message_ids":[]}

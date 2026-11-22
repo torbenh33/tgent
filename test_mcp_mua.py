@@ -12,13 +12,13 @@ def maildir(tmp_path, monkeypatch):
 def add(box, mid, subject="test"):
     return box.add(f"Message-ID: {mid}\nFrom: sender@example.com\nSubject: {subject}\nContent-Type: text/plain; charset=utf-8\n\nbody\n")
 
-def listing(**kwargs): return mcp_mua.read_all_new_mail(**kwargs)
+def listing(**kwargs): return mcp_mua.read_all_new_mail(include_unmatched=True, **kwargs)
 
 def test_read_and_single_ack(maildir):
     key=add(maildir,"<one@example>")
     assert [m["message_id"] for m in listing()["messages"]]==["<one@example>"]
     assert listing()["messages"]
-    assert mcp_mua.acknowledge_mail(message_id="<one@example>")["status"]=="ok"
+    assert mcp_mua.acknowledge_mail(include_unmatched=True, message_id="<one@example>")["status"]=="ok"
     assert listing()["messages"]==[]
     assert "S" in maildir.get_flags(key)
 
@@ -32,16 +32,16 @@ def test_cur_seen_and_unseen_filter(maildir):
 
 def test_bulk_repeat_ack(maildir):
     add(maildir,"<a@example>"); add(maildir,"<b@example>")
-    ack=mcp_mua.acknowledge_mail(message_ids=["<a@example>","<b@example>"])
+    ack=mcp_mua.acknowledge_mail(include_unmatched=True, message_ids=["<a@example>","<b@example>"])
     assert ack["status"]=="ok"
     assert listing()["messages"]==[]
-    assert mcp_mua.acknowledge_mail(message_ids=["<a@example>","<b@example>"])["status"]=="ok"
+    assert mcp_mua.acknowledge_mail(include_unmatched=True, message_ids=["<a@example>","<b@example>"])["status"]=="ok"
 
 def test_ack_read_after_seen_again_is_idempotent(maildir):
     add(maildir,"<x@example>")
-    mcp_mua.acknowledge_mail(message_id="<x@example>")
+    mcp_mua.acknowledge_mail(include_unmatched=True, message_id="<x@example>")
     assert listing()["total"]==0
-    assert mcp_mua.acknowledge_mail(message_id="<x@example>")["status"]=="ok"
+    assert mcp_mua.acknowledge_mail(include_unmatched=True, message_id="<x@example>")["status"]=="ok"
 
 def test_maildir_isolation(tmp_path, monkeypatch):
     paths=[]
@@ -49,7 +49,7 @@ def test_maildir_isolation(tmp_path, monkeypatch):
         box=mailbox.Maildir(tmp_path/name,create=True); add(box,mid); paths.append((box,mid))
     monkeypatch.setattr(mcp_mua,"_maildir",tmp_path/"one")
     assert [m["message_id"] for m in listing()["messages"]]==["<one@example>"]
-    mcp_mua.acknowledge_mail(message_id="<one@example>")
+    mcp_mua.acknowledge_mail(include_unmatched=True, message_id="<one@example>")
     monkeypatch.setattr(mcp_mua,"_maildir",tmp_path/"two")
     assert [m["message_id"] for m in listing()["messages"]]==["<two@example>"]
 
@@ -69,8 +69,8 @@ def test_explicit_maildir_overrides_default(tmp_path, monkeypatch):
     default=mailbox.Maildir(tmp_path/"default",create=True); add(default,"<default@example>")
     explicit=mailbox.Maildir(tmp_path/"explicit",create=True); add(explicit,"<explicit@example>")
     monkeypatch.setattr(mcp_mua,"_maildir",Path(default._path))
-    assert [m["message_id"] for m in mcp_mua.read_all_new_mail(maildir=str(explicit._path))["messages"]]==["<explicit@example>"]
-    ack=mcp_mua.acknowledge_mail(maildir=str(explicit._path),message_id="<explicit@example>")
+    assert [m["message_id"] for m in mcp_mua.read_all_new_mail(maildir=str(explicit._path),include_unmatched=True)["messages"]]==["<explicit@example>"]
+    ack=mcp_mua.acknowledge_mail(include_unmatched=True, maildir=str(explicit._path),message_id="<explicit@example>")
     assert ack["status"]=="ok"
     assert [m["message_id"] for m in listing()["messages"]]==["<default@example>"]
 
@@ -84,3 +84,20 @@ def test_pagination(maildir):
     first=listing(limit=1)
     assert first["has_more"] and len(first["messages"])==1
     assert listing(limit=1,offset=1)["messages"][0]["message_id"] != first["messages"][0]["message_id"]
+
+def test_default_only_review_reply_and_ack_filter(maildir, tmp_path, monkeypatch):
+    monkeypatch.setenv("TGIT_REVIEW_STATE_DIR", str(tmp_path / "state"))
+    manifest = tmp_path / "state/series/demo/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"revisions":[{"patch_message_ids":["<patch@example>","<cover@example>"]}]}')
+    reply = maildir.add("Message-ID: <reply@example>\nIn-Reply-To: <patch@example>\nReferences: <cover@example> <patch@example>\n\nreply")
+    outbound = maildir.add("Message-ID: <patch@example>\n\npatch")
+    unrelated = maildir.add("Message-ID: <other@example>\n\nunrelated")
+    result = mcp_mua.read_all_new_mail()
+    assert [item["message_id"] for item in result["messages"]] == ["<reply@example>"]
+    denied = mcp_mua.acknowledge_mail(message_id="<other@example>")
+    assert denied["status"] == "error"
+    assert "S" not in maildir.get_flags(unrelated)
+    assert "S" not in maildir.get_flags(outbound)
+    assert mcp_mua.acknowledge_mail(message_id="<reply@example>")["status"] == "ok"
+
