@@ -17,7 +17,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "review_replies", "get_submission"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "review_replies", "get_submission", "get_project_repository"})
 
 
 class RemoteProtocolError(ValueError):
@@ -74,7 +74,8 @@ def validate_request(value: object) -> dict[str, object]:
         "agent_tools": common | {"agent_id"},
         "summarize_history": common | {"agent_id"},
         "review_replies": common | {"repo_path", "unacknowledged_only"},
-        "get_submission": common | {"agent_id", "version"}, 
+        "get_submission": common | {"agent_id", "version"},
+        "get_project_repository": common | {"source_path"},
         "submit_patch": common | {"agent_id", "base_commit", "head_commit", "version", "cover_letter_message", "derived_from"},
     }
     if operation == "continue" and "upload_id" in value:
@@ -96,6 +97,9 @@ def validate_request(value: object) -> dict[str, object]:
     elif operation == "ensure_project":
         if any(not isinstance(value.get(k), str) or not 1 <= len(value[k]) <= 4096 for k in ("project_name", "source_path")):
             raise RemoteProtocolError("Invalid project identity")
+    elif operation == "get_project_repository":
+        if not isinstance(value.get("source_path"), str) or not value["source_path"].startswith("/") or len(value["source_path"]) > 4096:
+            raise RemoteProtocolError("Invalid project source path")
     elif operation == "get_submission":
         _validate_id(value.get("agent_id"), "agent_id")
         _bounded_int(value.get("version"), "version", 1, 2**31 - 1)

@@ -31,6 +31,13 @@ def test_checked_in_schemas_are_parseable_and_validate_current_fixtures() -> Non
     jsonschema.validate({"schema_version": 1, "request_id": "req-1", "operation": "status", "agent_id": "agent-1"}, schemas[1])
 
 
+def test_project_repository_lookup_request_validation():
+    request = {"schema_version": 1, "operation": "get_project_repository", "request_id": "req-1", "source_path": "/work/project"}
+    assert validate_request(request) == request
+    with pytest.raises(RemoteProtocolError, match="Invalid project source path"):
+        validate_request({**request, "source_path": "../other"})
+
+
 def test_review_replies_request_validation():
     request = {
         "schema_version": 1,

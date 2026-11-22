@@ -7,6 +7,8 @@ from git_patch_selection import build_selected_patch, normalize_selected_line_nu
 
 mcp = FastMCP("tgit")
 
+SUBMISSION_REMOTE_NAME = "tgit-submissions"
+
 
 def _resolve_repo_path(repo_path: str | None) -> str:
     candidate = repo_path.strip() if isinstance(repo_path, str) else ""
@@ -329,6 +331,36 @@ async def git_status_context() -> dict:
     }
 
 @mcp.tool()
+async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
+    """Configure the named remote used to fetch this project's agent submissions."""
+    import mcp_agent
+    repo = _resolve_repo_path(repo_path)
+    adapter = mcp_agent._remote_adapter()
+    if adapter is None:
+        return {"status": "error", "message": "Submission remote setup requires remote mode."}
+    try:
+        project_path = os.path.realpath(repo)
+        expected_url = adapter.get_project_repository(project_path)
+        existing = _git_command(repo, ["remote", "get-url", SUBMISSION_REMOTE_NAME])
+        if existing.returncode != 0:
+            remotes = _git_command(repo, ["remote"])
+            if remotes.returncode != 0:
+                return {"status": "error", "message": "Failed to inspect Git remotes.", "stderr": remotes.stderr}
+            if SUBMISSION_REMOTE_NAME in remotes.stdout.split():
+                return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} exists but its URL could not be read; refusing to overwrite it.", "stderr": existing.stderr}
+        if existing.returncode == 0:
+            if existing.stdout.strip() != expected_url:
+                return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} already points to a different repository; refusing to overwrite it.", "existing_url": existing.stdout.strip(), "expected_url": expected_url}
+            return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": True}
+        added = _git_command(repo, ["remote", "add", SUBMISSION_REMOTE_NAME, expected_url])
+        if added.returncode:
+            return {"status": "error", "message": "Failed to configure submission remote.", "stderr": added.stderr}
+        return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": False}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+@mcp.tool()
 async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str = ".") -> dict[str, Any]:
     """Fetch and merge an immutable submitted agent revision from the configured reference repository."""
     import asyncio
@@ -347,7 +379,7 @@ async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str
         expected_id = f"{agent_id}-v{version}"
         if metadata.get("submission_id") != expected_id or expected_ref != f"refs/agent-submissions/{agent_id}/v{version}":
             return {"status": "error", "message": "Submission identity/ref mismatch."}
-        fetch = _git_command(repo, ["fetch", "--no-tags", remote.reference_repository, f"{expected_ref}:refs/tgit-review/{expected_id}"])
+        fetch = _git_command(repo, ["fetch", "--no-tags", SUBMISSION_REMOTE_NAME, f"{expected_ref}:refs/tgit-review/{expected_id}"])
         if fetch.returncode:
             return {"status": "error", "message": "Failed to fetch submission ref.", "stderr": fetch.stderr}
         head = _git_command(repo, ["rev-parse", "--verify", f"refs/tgit-review/{expected_id}^{{commit}}"])

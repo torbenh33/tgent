@@ -126,6 +126,14 @@ class RemoteAgentAdapter:
         """Retrieve a bounded tail of the remote worker stderr log."""
         return self._request("logs", agent_id=agent_id, max_bytes=max_bytes)
 
+    def get_project_repository(self, source_path: str) -> str:
+        """Look up the registered reference repository for the specified local project."""
+        result = self._request("get_project_repository", source_path=source_path)
+        repository = result.get("repository_url")
+        if not isinstance(repository, str) or not repository:
+            raise RemoteAgentAdapterError("Remote project repository response is invalid")
+        return repository
+
     def get_submission(self, agent_id: str, version: int) -> dict[str, object]:
         """Retrieve durable submission metadata for operator integration."""
         result = self._request("get_submission", agent_id=agent_id, version=version)

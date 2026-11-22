@@ -147,6 +147,7 @@ class RemoteAgentService:
                 "acknowledge_event_mail": self._acknowledge_event_mail,
                 "integrate_submission": self._integrate_submission,
                 "get_submission": self._get_submission,
+                "get_project_repository": self._get_project_repository,
                 "list_agents": self._list_agents,
                 "set_tools": self._set_tools,
                 "agent_tools": self._agent_tools,
@@ -470,6 +471,17 @@ class RemoteAgentService:
 
     async def _reap_agents(self, request):
         return await self.controller.reap_agents(request["agent_ids"])
+
+    async def _get_project_repository(self, request):
+        source = request["source_path"]
+        if not source.startswith("/"):
+            raise RemoteProtocolError("Invalid project source path")
+        name = source.replace("/", "_")
+        repository = self._repository(name)
+        marker = repository / "agent-source-path"
+        if marker.is_symlink() or not marker.is_file() or marker.read_text(encoding="utf-8") != source:
+            raise RemoteProtocolError("Project reference repository is not registered for this project")
+        return {"repository_url": str(repository)}
 
     async def _get_submission(self, request):
         identity = re.sub(r"[^A-Za-z0-9_-]", "-", request["agent_id"])
