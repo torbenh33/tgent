@@ -411,10 +411,55 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
     return {"status": "partial" if failures else "ok", "submissions": results, "events": event_results}
 
 
+_MAIL_PUMP_LOCK = asyncio.Lock()
+_MAIL_QUEUE_LIMIT = 100
+_MAIL_QUEUE_PATH = _STATE_ROOT / "remote-agent-mail-results.json"
+
+
+def _load_mail_results() -> list[dict[str, Any]]:
+    try:
+        import json
+        value = json.loads(_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
+        return value if isinstance(value, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _store_mail_results(results: list[dict[str, Any]]) -> None:
+    import json
+    _MAIL_QUEUE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = _MAIL_QUEUE_PATH.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(results[-_MAIL_QUEUE_LIMIT:], stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, _MAIL_QUEUE_PATH)
+
+
+async def _pump_remote_agent_mail() -> dict[str, Any]:
+    """Fetch and deliver remote mail, retaining results until an MCP caller drains them."""
+    async with _MAIL_PUMP_LOCK:
+        result = await _fetch_pending_agent_mail()
+        # Avoid queuing empty polls. Failures are retained so transport errors are visible.
+        if result.get("status") != "ok" or result.get("submissions") or result.get("events"):
+            queue = _load_mail_results()
+            queue.append(result)
+            _store_mail_results(queue)
+        return result
+
+
 @mcp.tool()
 async def fetch_pending_agent_mail() -> dict[str, Any]:
-    """Import pending remote submission PRs and lifecycle mail into review Maildir."""
-    return await _fetch_pending_agent_mail()
+    """Drain results from the background remote-mail pump; never contacts the remote service."""
+    async with _MAIL_PUMP_LOCK:
+        queue = _load_mail_results()
+        if not queue:
+            return {"status": "ok", "submissions": [], "events": []}
+        submissions = [item for batch in queue for item in batch.get("submissions", [])]
+        events = [item for batch in queue for item in batch.get("events", [])]
+        failed = any(batch.get("status") in {"error", "partial"} for batch in queue)
+        _store_mail_results([])
+        return {"status": "partial" if failed else "ok", "submissions": submissions, "events": events}
 
 
 
@@ -424,11 +469,31 @@ async def _run() -> None:
     run_async = getattr(mcp, "run_async", None)
     if not callable(run_async):
         raise RuntimeError("FastMCP.run_async is required for this async server")
+    pump_task = asyncio.create_task(_mail_pump_loop()) if _remote_adapter() is not None else None
     try:
         await run_async()
     finally:
+        if pump_task is not None:
+            pump_task.cancel()
+            try:
+                await pump_task
+            except asyncio.CancelledError:
+                pass
         if controller is not None:
             await controller.shutdown()
+
+
+async def _mail_pump_loop() -> None:
+    """Poll remote mail every configured interval while the MCP server is running."""
+    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30")))
+    while True:
+        try:
+            await _pump_remote_agent_mail()
+        except Exception:
+            # _fetch_pending_agent_mail normally converts errors into queued results;
+            # unexpected storage/runtime failures must not terminate future polling.
+            pass
+        await asyncio.sleep(interval)
 
 
 def main() -> int:

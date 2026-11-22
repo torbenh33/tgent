@@ -371,6 +371,36 @@ def test_remote_service_lifecycle_pins_runtime_version(tmp_path: Path, monkeypat
     asyncio.run(exercise_lifecycle())
 
 
+def test_mail_pump_queues_and_mcp_fetch_only_drains(tmp_path, monkeypatch):
+    import json
+    calls = []
+    async def delivered():
+        calls.append("remote")
+        return {"status": "ok", "submissions": [{"agent_id": "a"}], "events": []}
+    monkeypatch.setattr(mcp_agent, "_fetch_pending_agent_mail", delivered)
+    monkeypatch.setattr(mcp_agent, "_MAIL_QUEUE_PATH", tmp_path / "queue.json")
+    monkeypatch.setattr(mcp_agent, "_MAIL_PUMP_LOCK", asyncio.Lock())
+    pumped = asyncio.run(mcp_agent._pump_remote_agent_mail())
+    assert pumped["submissions"] == [{"agent_id": "a"}]
+    assert json.loads((tmp_path / "queue.json").read_text()) == [pumped]
+    drained = asyncio.run(mcp_agent.fetch_pending_agent_mail())
+    assert drained["submissions"] == [{"agent_id": "a"}]
+    assert calls == ["remote"]
+    assert asyncio.run(mcp_agent.fetch_pending_agent_mail()) == {
+        "status": "ok", "submissions": [], "events": []}
+
+
+def test_mail_pump_retains_errors_for_retry_and_drain(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_agent, "_MAIL_QUEUE_PATH", tmp_path / "queue.json")
+    monkeypatch.setattr(mcp_agent, "_MAIL_PUMP_LOCK", asyncio.Lock())
+    async def failed():
+        return {"status": "error", "message": "offline", "agents": []}
+    monkeypatch.setattr(mcp_agent, "_fetch_pending_agent_mail", failed)
+    asyncio.run(mcp_agent._pump_remote_agent_mail())
+    assert asyncio.run(mcp_agent.fetch_pending_agent_mail()) == {
+        "status": "partial", "submissions": [], "events": []}
+
+
 def test_remote_submission_fetch_is_versioned_idempotent_and_not_redelivered(tmp_path, monkeypatch):
     # Exercise local API semantics with a synthetic, valid-looking mbox; isolate
     # all importer state and replace validation (covered separately) only here.
