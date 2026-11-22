@@ -329,6 +329,79 @@ async def git_status_context() -> dict:
     }
 
 @mcp.tool()
+async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str = ".") -> dict[str, Any]:
+    """Fetch and merge an immutable submitted agent revision from the configured reference repository."""
+    import asyncio
+    import mcp_agent
+    if not isinstance(agent_id, str) or not agent_id.strip() or type(version) is not int or version < 1:
+        return {"status": "error", "message": "agent_id and positive version are required."}
+    repo = _resolve_repo_path(repo_path)
+    if _git_command(repo, ["status", "--porcelain=v1", "--untracked-files=all"]).stdout.strip():
+        return {"status": "error", "message": "Repository must be clean before merging."}
+    remote = mcp_agent._remote_adapter()
+    if remote is None:
+        return {"status": "error", "message": "Submission merge requires remote mode."}
+    try:
+        metadata = remote.get_submission(agent_id, version)
+        expected_ref = metadata.get("ref")
+        expected_id = f"{agent_id}-v{version}"
+        if metadata.get("submission_id") != expected_id or expected_ref != f"refs/agent-submissions/{agent_id}/v{version}":
+            return {"status": "error", "message": "Submission identity/ref mismatch."}
+        fetch = _git_command(repo, ["fetch", "--no-tags", remote.reference_repository, f"{expected_ref}:refs/tgit-review/{expected_id}"])
+        if fetch.returncode:
+            return {"status": "error", "message": "Failed to fetch submission ref.", "stderr": fetch.stderr}
+        head = _git_command(repo, ["rev-parse", "--verify", f"refs/tgit-review/{expected_id}^{{commit}}"])
+        if head.returncode or head.stdout.strip() != metadata.get("submitted_head"):
+            return {"status": "error", "message": "Fetched submission head does not match metadata."}
+        merge = _git_command(repo, ["merge", "--no-edit", head.stdout.strip()])
+        if merge.returncode:
+            return {"status": "error", "message": "Merge conflict; recover with git merge --abort (or resolve and commit).", "stderr": merge.stderr, "stdout": merge.stdout, "merge_started": True}
+        result = {"status": "ok", "repo_path": repo, "merged_head": head.stdout.strip()}
+        outcomes = []
+        async def lifecycle(source_id):
+            try:
+                stop = await asyncio.to_thread(remote.stop, source_id)
+                ack = await mcp_agent.acknowledge_agent_patch_applied(source_id)
+                return {"agent_id": source_id, "status": "ok", "stop": stop, "acknowledgement": ack}
+            except Exception as exc:
+                return {"agent_id": source_id, "status": "error", "message": str(exc)}
+        outcomes.append(await lifecycle(agent_id))
+        for source in metadata.get("derived_from", []):
+            outcomes.append(await lifecycle(source["agent_id"]))
+        try:
+            # Maildir-only applied notice; deterministic identity makes retries safe.
+            import mailbox, email.message, email.utils, hashlib
+            import mcp_tgit_review
+            paths = mcp_tgit_review.DEFAULT_PATHS
+            cover_id = metadata.get("cover_letter_message_id") or metadata.get("message_id")
+            if cover_id:
+                notice_id = f"<applied.{hashlib.sha256(expected_id.encode()).hexdigest()}@tgit.local>"
+                paths.mail_spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+                box = mailbox.Maildir(paths.mail_spool, create=True)
+                try:
+                    if not any(msg.get("Message-ID") == notice_id for _, msg in box.iteritems()):
+                        msg = email.message.EmailMessage()
+                        msg["From"] = "tgit-review <review@localhost>"
+                        msg["To"] = "review@localhost"
+                        msg["Date"] = email.utils.formatdate(localtime=True)
+                        msg["Subject"] = f"Applied: {expected_id}"
+                        msg["Message-ID"] = notice_id
+                        msg["In-Reply-To"] = cover_id
+                        msg["References"] = cover_id
+                        msg.set_content(f"Submission {expected_id} was successfully merged into {repo}.\\n")
+                        box.add(msg)
+                finally:
+                    box.close()
+                result["applied_notice"] = {"status": "ok", "message_id": notice_id}
+        except Exception as exc:
+            result["applied_notice"] = {"status": "error", "message": str(exc)}
+        result["agent_outcomes"] = outcomes
+        return result
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+@mcp.tool()
 async def apply_agent_patch(patch_path: str, repo_path: str = ".", agent_id: str | None = None) -> dict[str, Any]:
     """Apply a patch artifact as commits with git am -3.
 

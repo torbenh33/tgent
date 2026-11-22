@@ -146,6 +146,7 @@ class RemoteAgentService:
                 "fetch_pending_agent_mail": self._fetch_pending_agent_mail,
                 "acknowledge_event_mail": self._acknowledge_event_mail,
                 "integrate_submission": self._integrate_submission,
+                "get_submission": self._get_submission,
                 "list_agents": self._list_agents,
                 "set_tools": self._set_tools,
                 "agent_tools": self._agent_tools,
@@ -470,6 +471,12 @@ class RemoteAgentService:
     async def _reap_agents(self, request):
         return await self.controller.reap_agents(request["agent_ids"])
 
+    async def _get_submission(self, request):
+        identity = re.sub(r"[^A-Za-z0-9_-]", "-", request["agent_id"])
+        path = Path(str(self.config.state_dir)) / "submissions" / identity / f"v{request['version']}.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        return metadata
+
     async def _integrate_submission(self, request):
         """Integrate an explicitly approved version into a new controlled worktree."""
         if request.get("approved") is not True:
@@ -669,7 +676,7 @@ class RemoteAgentService:
             finally:
                 box.close()
             raw = output_path.read_bytes()
-        return {"agent_id": agent_id, "submitted_head": head, "base_commit": base, "cover_letter_message": cover, "submission_id": submission_id, "ref": ref, "state": registered.get("state"), "mbox": raw.decode("utf-8", "surrogateescape")}
+        return {"agent_id": agent_id, "submitted_head": head, "base_commit": base, "cover_letter_message": cover, "derived_from": metadata.get("derived_from", []), "submission_id": submission_id, "ref": ref, "state": registered.get("state"), "mbox": raw.decode("utf-8", "surrogateescape")}
 
     async def _fetch_pending_agent_mail(self, request):
         """Return serialized submission and lifecycle messages for local Maildir import."""
@@ -891,7 +898,7 @@ def publish_submission(params: dict[str, Any], *, state_dir: Path, project_root_
     metadata_path = agent_dir / f"v{version}.json"
     metadata = {"agent_id": agent_id, "submission_id": f"{agent_id}-v{version}", "version": version,
                 "commit_id": params["head_commit"], "base": params["base_commit"],
-                "cover_letter_message": params["cover_letter_message"], "ref": ref}
+                "cover_letter_message": params["cover_letter_message"], "derived_from": params.get("derived_from", []), "ref": ref}
     source = Path(params["_work_repository"])
     if source.is_symlink() or not source.is_dir() or not mirror.is_dir() or mirror.is_symlink():
         raise RuntimeError("Unsafe agent repository or project mirror")

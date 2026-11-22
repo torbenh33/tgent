@@ -126,6 +126,13 @@ class RemoteAgentAdapter:
         """Retrieve a bounded tail of the remote worker stderr log."""
         return self._request("logs", agent_id=agent_id, max_bytes=max_bytes)
 
+    def get_submission(self, agent_id: str, version: int) -> dict[str, object]:
+        """Retrieve durable submission metadata for operator integration."""
+        result = self._request("get_submission", agent_id=agent_id, version=version)
+        if not isinstance(result, dict):
+            raise RemoteAgentAdapterError("Invalid submission metadata")
+        return result
+
     def integrate_submission(self, agent_id: str, version: int, *, approved: bool = False) -> dict[str, object]:
         """Explicitly integrate one approved version into its isolated remote worktree."""
         return self._request("integrate_submission", agent_id=agent_id, version=version, approved=approved)
