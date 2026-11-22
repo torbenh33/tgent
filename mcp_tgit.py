@@ -344,7 +344,7 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
         expected_url = f"{adapter.config.ssh_host}:{remote_path}"
         if not remote_path.startswith("/"):
             return {"status": "error", "message": "Remote project repository path is not absolute."}
-        expected_refspec = "+refs/agent-submissions/*:refs/tgit-submissions/*"
+        expected_refspec = "+refs/agent-submissions/*:refs/remotes/tgit-submissions/agent-submissions/*"
         existing = _git_command(repo, ["remote", "get-url", SUBMISSION_REMOTE_NAME])
         if existing.returncode != 0:
             remotes = _git_command(repo, ["remote"])
@@ -357,10 +357,10 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
             refspecs = _git_command(repo, ["config", "--get-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch"])
             current_refspecs = refspecs.stdout.splitlines() if refspecs.returncode == 0 else []
             known_bad_url = remote_path
-            known_bad = current_url == known_bad_url and current_refspecs in ([], ["+refs/heads/*:refs/remotes/tgit-submissions/*"])
+            known_bad = current_url == known_bad_url and current_refspecs in ([], ["+refs/heads/*:refs/remotes/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/remotes/tgit-submissions/agent-submissions/*"])
             if current_url != expected_url and not known_bad:
                 return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} already points to a different repository; refusing to overwrite it.", "existing_url": current_url, "expected_url": expected_url}
-            if current_refspecs and current_refspecs not in ([expected_refspec], ["+refs/heads/*:refs/remotes/tgit-submissions/*"]):
+            if current_refspecs and current_refspecs not in ([expected_refspec], ["+refs/heads/*:refs/remotes/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/tgit-submissions/*"]):
                 return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} has conflicting fetch refspecs; refusing to overwrite them.", "refspecs": current_refspecs}
             if known_bad:
                 repaired = _git_command(repo, ["remote", "set-url", SUBMISSION_REMOTE_NAME, expected_url])
@@ -401,10 +401,10 @@ async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str
         expected_id = f"{agent_id}-v{version}"
         if metadata.get("submission_id") != expected_id or expected_ref != f"refs/agent-submissions/{agent_id}/v{version}":
             return {"status": "error", "message": "Submission identity/ref mismatch."}
-        fetch = _git_command(repo, ["fetch", "--no-tags", SUBMISSION_REMOTE_NAME, f"{expected_ref}:refs/tgit-submissions/{expected_id}"])
+        fetch = _git_command(repo, ["fetch", "--no-tags", SUBMISSION_REMOTE_NAME, f"{expected_ref}:refs/remotes/tgit-submissions/agent-submissions/{expected_id}"])
         if fetch.returncode:
             return {"status": "error", "message": "Failed to fetch submission ref.", "stderr": fetch.stderr}
-        head = _git_command(repo, ["rev-parse", "--verify", f"refs/tgit-submissions/{expected_id}^{{commit}}"])
+        head = _git_command(repo, ["rev-parse", "--verify", f"refs/remotes/tgit-submissions/agent-submissions/{expected_id}^{{commit}}"])
         if head.returncode or head.stdout.strip() != metadata.get("submitted_head"):
             return {"status": "error", "message": "Fetched submission head does not match metadata."}
         merge = _git_command(repo, ["merge", "--no-edit", head.stdout.strip()])
