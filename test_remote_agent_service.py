@@ -459,6 +459,15 @@ def _test_pending_review_bulk_returns_success_and_per_item_errors(tmp_path):
     assert "error" in failure
 
 
+def test_get_submission_exposes_durable_commit_id_as_submitted_head(tmp_path):
+    service, _host, _cover, _base, head = _published_review_fixture(tmp_path)
+    result = asyncio.run(service._get_submission({"agent_id": "agent-review", "version": 1}))
+    assert result["ref"] == "refs/agent-submissions/agent-review/v1"
+    assert result["submission_id"] == "agent-review-v1"
+    assert result["commit_id"] == head
+    assert result["submitted_head"] == head
+
+
 def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     service, _host, _cover, _base, _head = _published_review_fixture(tmp_path)
     events = service.config.state_dir / "lifecycle-events"

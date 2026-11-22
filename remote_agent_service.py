@@ -487,6 +487,16 @@ class RemoteAgentService:
         identity = re.sub(r"[^A-Za-z0-9_-]", "-", request["agent_id"])
         path = Path(str(self.config.state_dir)) / "submissions" / identity / f"v{request['version']}.json"
         metadata = json.loads(path.read_text(encoding="utf-8"))
+        # The operator merge API consumes the public submission vocabulary;
+        # durable metadata stores the same immutable head as ``commit_id``.
+        # Preserve the stored identity/ref and expose that verified head under
+        # the field expected by merge_agent_submission.
+        if not isinstance(metadata, dict):
+            raise RuntimeError("Submission version metadata is invalid")
+        if metadata.get("agent_id") != request["agent_id"] or metadata.get("version") != request["version"]:
+            raise RuntimeError("Submission version identity is invalid")
+        metadata = dict(metadata)
+        metadata["submitted_head"] = metadata.get("commit_id")
         return metadata
 
     async def _integrate_submission(self, request):
