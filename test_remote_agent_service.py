@@ -611,6 +611,33 @@ def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tm
     assert event_records[stops[-1]["event_id"]]["parent_event_id"] == starts[-1]["event_id"]
 
 
+def test_continuation_mail_includes_submitted_text_only_and_marks_nontext(tmp_path):
+    from email import message_from_string, policy
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(
+        store=SimpleNamespace(get_metadata=lambda _agent: {"state": "running"}),
+        continue_agent=lambda _agent, _messages: asyncio.sleep(0, result={"status": "continued"}),
+    )
+    asyncio.run(service._continue({"agent_id": "agent-cont", "messages": [
+        {"role": "user", "content": "First continuation request"},
+        {"role": "user", "content": "Second continuation request"},
+        {"role": "user", "content": {"secret": "not rendered"}},
+    ]}))
+    events = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    event = next(item for item in events if item["kind"] == "continuation")
+    body = message_from_string(event["message"], policy=policy.default).get_content()
+    assert "First continuation request" in body
+    assert "Second continuation request" in body
+    assert "[non-text content]" in body
+    assert "not rendered" not in body
+
+
 def test_waiting_question_reconciliation_is_idempotent_and_rearms_after_clear(tmp_path):
     from types import SimpleNamespace
     from remote_agent_service import RemoteAgentService

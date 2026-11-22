@@ -448,7 +448,11 @@ class RemoteAgentService:
         agent_id = request["agent_id"]
         messages = [dict(message) for message in request["messages"]]
         result = await self.controller.continue_agent(agent_id, messages)
-        self._record_lifecycle_event("continuation", agent_id, {})
+        contents = []
+        for message in messages:
+            content = message.get("content")
+            contents.append(content if isinstance(content, str) else "[non-text content]")
+        self._record_lifecycle_event("continuation", agent_id, {"messages": "\n\n".join(contents)})
         return result
 
     async def _stop(self, request):
@@ -800,6 +804,8 @@ class RemoteAgentService:
                             body = f"Event: {event['kind']}\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event['state']}\n"
                             if event.get('kind') == 'start':
                                 body += f"Base commit: {details.get('base_commit', 'unknown')}\nTask:\n{details.get('task', '(not provided)')}\n"
+                            elif event.get('kind') == 'continuation':
+                                body += f"Continuation messages:\n{details.get('messages', '(not provided)')}\n"
                             else:
                                 body += f"Details: {json.dumps(details, ensure_ascii=False, default=str)[:8000]}\n"
                         message.set_content(body)
