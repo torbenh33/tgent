@@ -1,8 +1,26 @@
-# Internal Agent Mail Workflow Proposal
+# Internal Agent Mail Workflow: implementation and proposals
 
-This document describes a local mail interface to the agent system, built on Mutt's configured `sendmail` command and the Maildir workflow already used by `tgit_review`. This is not an Internet email service. Mail is the user-facing command and conversation format, and Maildir is where received messages are kept.
+This document distinguishes the mail behavior that exists today from future agent-mail workflow ideas. The implementation is local Maildir capture/import and review handling; the persistent conversational agent, general sendmail intake, event-mail generation for every lifecycle event, and list fan-out described later are not implemented here. No Internet mail transport is provided by the inspected code.
 
-This remains a proposal; it does not prescribe an immediate implementation or replace the existing review-mail workflow without an explicit migration plan.
+## Implemented behavior (repository baseline)
+
+### Review mail and patch series (`mcp_tgit_review.py`)
+
+The review server's `--capture-mail` mode reads message bytes from stdin and stores them in the configured private Maildir (`TGIT_REVIEW_MAILDIR`, otherwise the `tgit-review` state directory's `incoming`). The server creates its state/Maildir directories with mode 0700. Capture deduplicates byte-identical submissions using a SHA-256-derived filename; it does not deliver mail to recipients or route messages to agents. The Mutt sendmail wrapper is therefore a local capture hook, not a general MTA.
+
+Patch export creates mbox review series and records manifests/revisions and patch Message-IDs. Imported patch messages are placed in that same review Maildir only when their Message-ID is not already present; messages without IDs do not get that Message-ID-based suppression. Review replies are read from the Maildir and associated with known patches through `In-Reply-To`/`References`; review acknowledgement is recorded against the series manifest. This review-series identity and acknowledgement are not a general mailbox processing ledger. The default `Reply-To` for exported patches is `agent <agent@localhost>` (overridable with `TGIT_REVIEW_REPLY_TO`); this does not imply an implemented conversational-mail router.
+
+### Remote imports (`mcp_agent.py`)
+
+In remote mode, `fetch_pending_agent_mail` fetches remote submissions and lifecycle event mail. Submission mboxes are handed to the review importer under remote agent/version series IDs. Lifecycle messages are inserted into the review Maildir, and the remote event is acknowledged after insertion is attempted successfully; an existing matching Message-ID suppresses reinsertion. This is specific remote review/event import behavior, not general mail synchronization or proof of exactly-once delivery. A halted remote patch can also create a concise operator notice in the same Maildir. The inspected path does not establish that every local or remote agent event generates mail.
+
+### Standalone MUA MCP server (`mcp_mua.py`)
+
+`tgit-mail-mua` (also runnable as `python -m mcp_mua`) is a separate MCP server for an already-existing Maildir, selected with required `--maildir`. It refuses to start unless `new/`, `cur/`, and `tmp/` exist. `read_all_new_mail` lists unacknowledged messages from both `new/` and unseen `cur/`; reading is non-mutating and supports bounded pagination (default limit 100, maximum 1000). It exposes parsed headers/body and reports malformed messages. Message identity is the valid `Message-ID`, or `sha256:<digest>` of the raw bytes when the header is absent/invalid. `acknowledge_mail` accepts one ID or a list, marks matching files Seen (`S`), and is repeatable; an unknown ID yields an error. A per-Maildir flock serializes this server's scans/acks. Maildir producers still need normal atomic Maildir delivery. This MUA reads and marks local mail only: it does not send, import, route, create mailboxes, or itself synchronize with a remote host. Seen state is shared Maildir state, not a separate per-consumer acknowledgement ledger.
+
+## Future workflow proposal (not implemented)
+
+The sections below retain design goals and choices for a future agent mail workflow. Their descriptions are proposals, not claims about current runtime behavior. In particular, the fixed intake address, persistent conversation agent, routing replies from agent/event IDs, universal stable event IDs, remote batch import of all event mail, deduplication policy for arbitrary incoming messages, and the listed acceptance criteria remain to be designed and implemented. The current `agent@localhost` Reply-To is for review correspondence and does not currently perform those routing semantics.
 
 ## Goals
 
@@ -152,6 +170,16 @@ Tests should establish that:
 8. Replies and event mails have suitable threading headers for Mutt.
 9. The project root containing `mcp_agent` is the default context; submodules are part of that project context.
 10. Patch integration reports each selected patch's result, preserves source artifacts, and does not merge/push without explicit authorization.
+
+## Host/remote delivery, mailbox placement, and lists (options, not implemented)
+
+There is no general host↔remote mail transport in the inspected implementation. `mcp_agent.py` has a remote fetch/import path for submissions and lifecycle mail into the local review Maildir; it is not bidirectional Maildir synchronization, and `mcp_mua.py` is local-only. With the stated single-user setup and remote access over SSH, plausible options include running MUA instances against Maildirs on each host, or using an explicit SSH-driven message transfer/import process. Directly sharing a live Maildir over a network filesystem or synchronizing its mutable `new/`/`cur/` flags risks races and conflicting Seen state; any sync design needs a clear owner for each mailbox and idempotent transfer semantics. The concrete transport, direction, retry policy, and conflict handling are not established by current code.
+
+One possible topology is to keep remote agents' Maildirs on their remote hosts and synchronize only the operator and main-agent mailboxes to the host where they are consumed. This limits unnecessary replication, but requires deciding whether messages are copied, moved, or fetched/acked, and how stable identity and acknowledgement state survive retries. SSH is a possible transport boundary, not a feature currently implemented. Access control is out of scope per the operator's constraints; this proposal does not add an access-control design.
+
+Mailing lists are desired, but neither list expansion nor subscriptions/fan-out are implemented by `mcp_mua.py` or the review capture workflow. The separate `docs/virtual-mailing-lists-public-inbox-proposal.md` describes a proposed virtual expander, recipient ledger, and optional public-inbox archive; treat those as design options only. Public-inbox would be an optional archive/search/threading projection, not a delivery queue or per-mailbox read/ack authority. List semantics, transport, and storage should be designed separately from the MUA.
+
+The intended eventual direction is for `mcp_mua.py` to replace mail functionality currently embedded in `mcp_tgit_review.py`; that is a migration goal, not the current architecture. Until a migration is implemented and tested, the review server's capture, review-series association, and acknowledgement behavior remain in place. A replacement must preserve or deliberately migrate review workflows rather than assuming the MUA already does so.
 
 ## Remaining questions
 
