@@ -23,6 +23,15 @@ def test_system_prompt_prioritizes_mcp_pytest_and_project_venv() -> None:
     assert "replace pytest with unittest" in prompt
 
 
+def test_project_guidance_is_per_agent_system_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_PROJECT_GUIDANCE", "Only this project's rules")
+    worker = AgentWorker(client=None, root=Path("."), agent_id="agent")  # type: ignore[arg-type]
+
+    messages = worker._api_messages([])
+
+    assert "Target project root AGENT.md guidance (project context):\nOnly this project's rules" in messages[0]["content"]
+
+
 def test_submit_patch_queue_requires_committed_head_with_actionable_feedback() -> None:
     class Client:
         async def request(self, method, params):

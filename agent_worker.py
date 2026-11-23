@@ -509,7 +509,11 @@ class AgentWorker:
             else:
                 tool_lines.append(f"- {name}")
         base_prompt = os.environ.get("AGENT_SYSTEM_PROMPT", SYSTEM_PROMPT)
-        system_prompt = base_prompt + "\n\nAvailable tools:\n" + "\n".join(tool_lines)
+        project_guidance = os.environ.get("AGENT_PROJECT_GUIDANCE", "")
+        system_prompt = base_prompt
+        if project_guidance:
+            system_prompt += "\n\nTarget project root AGENT.md guidance (project context):\n" + project_guidance
+        system_prompt += "\n\nAvailable tools:\n" + "\n".join(tool_lines)
         allowed = {"role", "content", "name", "tool_calls", "tool_call_id"}
         clean_history = [
             {key: value for key, value in message.items() if key in allowed}

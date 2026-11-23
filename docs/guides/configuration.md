@@ -104,7 +104,7 @@ The repository's `config.ini` is a legacy INI-format example, not the format loa
 
 ## Prompt personalities (`.agent-sandbox.toml`)
 
-The optional `.agent-sandbox.toml` at a Git project root is versioned TOML. `[personalities]` contains named inline prompt text, not paths. A started project may override same-named entries from the controller project's config. `[home]` optionally requests home-relative mounts; these are requests, not authorization, and the trusted controller must independently allow them.
+The optional `.agent-sandbox.toml` at a Git project root is versioned TOML. `[personalities]` contains named inline prompt text, not paths. A started project may override same-named entries from the controller project's config. By default, the target project's root `AGENT.md` is included as per-agent system-prompt context after the personality prompt and before available tools. Only that exact root file is considered (no recursive search and no controller/repository guidance file); symlinks are rejected, input must be UTF-8 and at most 32 KiB, and unreadable/invalid files fail agent startup. Set `[personality_settings.NAME].include_agent_md = false` to opt out for a personality. `[home]` optionally requests home-relative mounts; these are requests, not authorization, and the trusted controller must independently allow them.
 
 ```toml
 version = 1
@@ -112,6 +112,9 @@ version = 1
 [personalities]
 reviewer = "Review changes for correctness, security, and regression risks. Be specific and prioritize actionable findings."
 implementer = "Make the smallest maintainable change that satisfies the task. Run relevant tests and report remaining risks."
+
+[personality_settings.reviewer]
+include_agent_md = false
 
 [home]
 read_only = []
