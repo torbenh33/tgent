@@ -237,6 +237,9 @@ def test_remote_service_lifecycle_pins_runtime_version(tmp_path: Path, monkeypat
     (project / "deleted.txt").unlink()
     (project / ".venv").mkdir()
     (project / ".venv" / "marker").write_text("venv")
+    model_config = tmp_path / "model.toml"
+    model_config.write_text('[settings]\nbase_url="http://localhost"\napi_key="test"\nmodel="test"\n')
+    monkeypatch.setenv("TGIT_AGENT_LLM_CONFIG", str(model_config))
     service = RemoteAgentService(config)
     assert service.controller.worker_command == (
         "/opt/runtime-python/bin/python", "-m", "agent_worker"

@@ -1,10 +1,15 @@
 # tgit-agent
 
+## Documentation
+
+- [User guides](docs/guides/README.md): installation and hands-on MCPHub setup.
+- [Design documents](docs/design/README.md): architecture and technical proposals.
+
 ## JSON Schema definitions
 
 Checked-in JSON Schema Draft 2020-12 definitions are in `schemas/`. `runtime-manifest-v1.schema.json` applies to the `manifest.json` written/read by `agent_sandbox.RuntimeManifest`; `agent-history-v1.schema.json` applies to the persisted `history.json` array (opaque message objects); `remote-agent-request-v1.schema.json` describes the documented common v1 remote request operations. Protocol schemas are versioned independently by `schema_version`; filenames carry the corresponding protocol version. The remote request schema is intentionally not a replacement for the complete operation allowlist in `remote_agent_protocol.validate_request`.
 
-For migration/comparison, treat these definitions as the checked-in behavioral baseline. The naming convention is `<contract>-v<contract-version>.schema.json`; protocol contract versions track `schema_version`, while persisted data contracts are versioned in their filenames (not by adding a new field to stored JSON). See [`docs/json-schema-comparison.md`](docs/json-schema-comparison.md) for a practical Pydantic evaluation workflow. A separate evaluation should generate schemas from models and compare requiredness, constraints, and additional-property behavior against these files; resolve differences against observed runtime validation and fixtures before changing either contract. These files do not alter runtime validation.
+For migration/comparison, treat these definitions as the checked-in behavioral baseline. The naming convention is `<contract>-v<contract-version>.schema.json`; protocol contract versions track `schema_version`, while persisted data contracts are versioned in their filenames (not by adding a new field to stored JSON). See [`docs/design/json-schema-comparison.md`](docs/design/json-schema-comparison.md) for a practical Pydantic evaluation workflow. A separate evaluation should generate schemas from models and compare requiredness, constraints, and additional-property behavior against these files; resolve differences against observed runtime validation and fixtures before changing either contract. These files do not alter runtime validation.
 
 `tgit-agent` provides Bubblewrap-isolated coding agents for Git projects, exposed through a FastMCP controller. The controller asks a configured language model to operate through tools in a worker sandbox; snapshots and submitted patch series let an operator review changes before integrating them. An optional remote-agent service can run the worker runtime on another host.
 
@@ -75,13 +80,13 @@ python3 -m venv .venv
 python -m pip install -e .
 ```
 
-For a distributable install and deployment prerequisites, see [package installation](docs/package-installation.md). Do not install untrusted MCP server packages into the trusted agent environment.
+For a distributable install and deployment prerequisites, see [package installation](docs/guides/package-installation.md). Do not install untrusted MCP server packages into the trusted agent environment.
 
 ## Configuration
 
-The default model configuration is `config.toml`; it specifies `base_url`, `api_key`, `model`, and API mode under `[settings]`. Set `TGIT_AGENT_LLM_CONFIG` to select another configuration file. The checked-in values are an example for an OpenAI-compatible local endpoint, not production credentials.
+Create a private model configuration file (see [`model-config.example.toml`](docs/guides/model-config.example.toml)); the controller reads `[settings]` fields `base_url`, `api_key`, `model`, and API mode. Set `TGIT_AGENT_LLM_CONFIG` to its path. Do not commit real credentials.
 
-Useful environment settings include `TGIT_AGENT_STATE_DIR` and `TGIT_AGENT_SNAPSHOT_DIR` for controller storage, `TGIT_AGENT_MAX_MODEL_CALLS` and `TGIT_AGENT_MAX_RUNTIME_SECONDS` for limits, and `TGIT_AGENT_REMOTE` to enable remote mode. Local managed bare Git reference repositories are created beneath `$TGIT_AGENT_STATE_DIR/project-mirrors` (or the default controller state directory), keyed by a hash of the resolved project path; each start fetches project refs into that mirror. Snapshots may depend on its object store, so do not remove the mirror while such snapshots are in use. In remote mode, the remote project root and SSH/deployment settings come from `remote_agent_config.py`; remote project mirror names derive from the source project path and collisions are warned about rather than treated as authorization. Remote mirror/work-directory cleanup and garbage collection are not automatic. See [remote project synchronization](docs/project-git-mirrors.md) and deployment docs before enabling remote mode. `TGIT_AGENT_DEFAULT_TOOLS` / operator allowlisting gates MCP tool invocation.
+Useful environment settings include `TGIT_AGENT_STATE_DIR` and `TGIT_AGENT_SNAPSHOT_DIR` for controller storage, `TGIT_AGENT_MAX_MODEL_CALLS` and `TGIT_AGENT_MAX_RUNTIME_SECONDS` for limits, and `TGIT_AGENT_REMOTE` to enable remote mode. Local managed bare Git reference repositories are created beneath `$TGIT_AGENT_STATE_DIR/project-mirrors` (or the default controller state directory), keyed by a hash of the resolved project path; each start fetches project refs into that mirror. Snapshots may depend on its object store, so do not remove the mirror while such snapshots are in use. In remote mode, the remote project root and SSH/deployment settings come from `remote_agent_config.py`; remote project mirror names derive from the source project path and collisions are warned about rather than treated as authorization. Remote mirror/work-directory cleanup and garbage collection are not automatic. See [remote project synchronization](docs/design/project-git-mirrors.md) and deployment docs before enabling remote mode. `TGIT_AGENT_DEFAULT_TOOLS` / operator allowlisting gates MCP tool invocation.
 
 The MCP server uses the directory from which it is launched as its project root. Start it with `tgit-agent-controller` (or `python -m mcp_agent`) in the target Git checkout and configure it in the MCP host.
 
@@ -124,4 +129,4 @@ The project also exposes MCP test-runner resources for unittest, pytest and doct
 
 ## Build and deployment
 
-Build a wheel with `python -m build --wheel` and install it in the trusted runtime environment. For remote deployments, use `tgit-deploy-remote-agent` to sync the application and environment, then `tgit-prepare-remote-runtime` to publish the remote Bubblewrap runtime. See [package installation](docs/package-installation.md) for the supported sequence and security details.
+Build a wheel with `python -m build --wheel` and install it in the trusted runtime environment. For remote deployments, use `tgit-deploy-remote-agent` to sync the application and environment, then `tgit-prepare-remote-runtime` to publish the remote Bubblewrap runtime. See [package installation](docs/guides/package-installation.md) for the supported sequence and security details.

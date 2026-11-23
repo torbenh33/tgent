@@ -1,0 +1,5 @@
+[settings]
+base_url = "http://localhost:11434/v1"
+api_key = "replace-with-private-value"
+model = "your-model-name"
+api = "chat.completions"
