@@ -148,19 +148,82 @@ Use a real secret only in a private remote-side file or suitable secret-manageme
 
 ## Mutt review configuration (`.muttrc`)
 
-The repository does not include a muttrc. The wrapper installed by `python mcp_tgit_review.py --install-mutt-sendmail /path/to/wrapper` captures outgoing messages into the local review Maildir and does not send via SMTP. A dedicated local-review Mutt profile can use the installed wrapper as sendmail and disable sent copies:
+The repository does not include a muttrc. Install the project's wrapper (from the checkout containing `mcp_tgit_review.py`):
 
-```muttrc
-# Replace paths; use this profile for local review, not normal email.
-set sendmail = "/path/to/tgit-review-sendmail-wrapper"
-set copy = no
-set record = ""
-set mbox = "~/Maildir"
-set folder = "~/Maildir"
-set spoolfile = "+"
+```sh
+python mcp_tgit_review.py --install-mutt-sendmail "$HOME/.local/bin/tgit-review-mutt"
 ```
 
-Use this only with the local-capture wrapper; it intentionally does not deliver externally. Use the installer rather than hand-rolling a sendmail command. Do not point this profile at an external SMTP/sendmail transport. Incoming review mail uses `TGIT_REVIEW_MAILDIR` (default under the user's state directory).
+The executable is both a launcher and Mutt's sendmail hook. Invoked without arguments, it opens the review Maildir (by default `$XDG_STATE_HOME/tgit-review/incoming`, or `~/.local/state/tgit-review/incoming`; `TGIT_REVIEW_MAILDIR` overrides it). Invoked with Mutt's sendmail flags, it captures the composed message into that local Maildir. It does not deliver externally. Use this dedicated profile/launcher for review only, never as your normal email transport.
+
+Example `~/.muttrc-review` (replace the wrapper path; the mailbox path here tracks the same default/override):
+
+```muttrc
+# Local tgit review only. Do not include your ordinary email muttrc.
+set sendmail = "/home/you/.local/bin/tgit-review-mutt"
+set smtp_url = ""
+set copy = no
+set record = ""
+set folder = "~/Maildir"
+set spoolfile = "~/.local/state/tgit-review/incoming"
+set mbox = "~/Maildir"
+set realname = "Your Name"
+set from = "you@localhost"
+set use_from = yes
+set editor = "vim"
+set edit_headers = yes
+set sort = threads
+set sort_aux = reverse-date
+set sort_re = yes
+set sort_browser = reverse-date
+set index_format = "%4C %Z %{%b %d} %-18.18F %s"
+set pager_index_lines = 5
+set mark_old = no
+set header_cache = "~/.cache/mutt-review/headers"
+set mail_check = 60
+set timeout = 30
+ignore *
+ unignore From: To: Cc: Date: Subject: Reply-To: Message-ID: In-Reply-To: References:
+
+# Reply only to sender (not Reply-To-All). Standard r opens a reply draft.
+macro index,pager r "<reply>" "Reply to sender in draft"
+```
+
+Use the actual path for `spoolfile` if `TGIT_REVIEW_MAILDIR` points elsewhere. The wrapper itself selects the configured review Maildir when launched without a mailbox argument, so the simplest route is to run `~/.local/bin/tgit-review-mutt`; Mutt invoked with an explicit mailbox path uses that path. `header_cache`'s parent directory should exist and be private. Remove `set from`/`realname` if you prefer Mutt's defaults. Confirm your Mutt build supports the options you retain (`mutt -v`; some NeoMutt-only options vary). `sort=threads` groups related messages; standard Mutt keys such as `T` for thread actions and `v` for MIME parts remain available.
+
+### One-key acknowledgement: open a draft, inspect, then send
+
+A one-key macro that silently sends a reply is risky: it can capture an unintended reply without showing the recipient/body, and Mutt's reply/template handling differs by version. This profile instead makes one key open a normal sender-only reply draft with a canned acknowledgement inserted into the body, then leaves the user in the editor to inspect/edit it. Sending is **not** automatic: use Mutt's usual send confirmation after inspection; the wrapper then captures that message locally only.
+
+Save this helper as `~/.local/bin/tgit-review-ack-editor`, make it executable (`chmod 700 ~/.local/bin/tgit-review-ack-editor`), and set `TGIT_REVIEW_EDITOR` to your preferred editor (for example `vim`). The helper appends the text once when Mutt invokes it for a draft, then replaces itself with the configured editor. It quotes the editor path as one executable name; to use editor flags, configure a small personal launcher script instead.
+
+```python
+#!/usr/bin/env python3
+import os
+import sys
+
+if len(sys.argv) < 2:
+    raise SystemExit("expected Mutt's draft filename")
+path = sys.argv[-1]
+with open(path, "rb+") as draft:
+    content = draft.read()
+    if b"Thanks for the review. Acknowledged." not in content:
+        draft.seek(0, os.SEEK_END)
+        draft.write(b"\n\nThanks for the review. Acknowledged.\n")
+os.execvp(os.environ.get("TGIT_REVIEW_EDITOR", "vi"),
+          [os.environ.get("TGIT_REVIEW_EDITOR", "vi"), path])
+```
+
+Add these lines to the dedicated profile (the editor executable is the helper, not `vim`):
+
+```muttrc
+set editor = "~/.local/bin/tgit-review-ack-editor"
+macro index,pager A "<reply>" "Reply with acknowledgement draft"
+```
+
+Use `A` on the review message in the index or pager. `<reply>` creates a sender-only reply and invokes the configured editor, which adds the canned sentence and opens the draft. Inspect To/Cc and quoted body before sending. Afterward, restore the ordinary editor by changing `set editor` back to `vim` (or remove the helper setting); do not rely on a macro to switch options inside error-prone editor/send sequences. The key `A` is intentionally not bound to automatic send. Mutt's reply macro key notation is longstanding, but verify with your installed version using a test message before relying on it; if unsupported, use `r` and edit the draft manually. The helper's behavior is intentionally draft-only and does not perform shell interpolation or invoke a shell command from Mutt's macro string.
+
+For a final safety check, send a test reply to a test review message and confirm the resulting message appears in the configured review Maildir. That verifies local capture, **not** external email delivery. A remote mail pump/synchronizer, if separately installed and configured, is responsible for any onward transfer; this project's wrapper does not run one. Replies are associated with a review through `In-Reply-To`/`References`; the review server can use them in review correspondence, but this does not turn the capture hook into general-purpose SMTP or an agent-mail router.
 
 ## References
 
