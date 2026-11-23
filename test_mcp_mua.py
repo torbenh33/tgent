@@ -14,6 +14,18 @@ def add(box, mid, subject="test"):
 
 def listing(**kwargs): return mcp_mua.read_all_new_mail(include_unmatched=True, **kwargs)
 
+def test_wait_for_mail_immediate_timeout_and_validation(maildir):
+    add(maildir, "<waiting@example>")
+    result = mcp_mua.wait_for_mail(include_unmatched=True, timeout=0)
+    assert result["status"] == "ok"
+    assert result["messages"][0]["message_id"] == "<waiting@example>"
+    assert mcp_mua.wait_for_mail(include_unmatched=True, timeout=0)["status"] == "ok"
+    empty = mailbox.Maildir(str(maildir._path) + "2", create=True)
+    assert mcp_mua.wait_for_mail(maildir=empty._path, timeout=0)["status"] == "timeout"
+    assert mcp_mua.wait_for_mail(maildir=empty._path, timeout=3601)["status"] == "error"
+    assert mcp_mua.wait_for_mail(maildir=empty._path, timeout=True)["status"] == "error"
+    assert mcp_mua.wait_for_mail(maildir=empty._path, poll_interval=0)["status"] == "error"
+
 def test_read_and_single_ack(maildir):
     key=add(maildir,"<one@example>")
     assert [m["message_id"] for m in listing()["messages"]]==["<one@example>"]

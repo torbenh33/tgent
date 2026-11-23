@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone read/acknowledge MCP tools for an existing Maildir."""
 from __future__ import annotations
-import argparse, email, email.policy, fcntl, hashlib, json, mailbox, os, re
+import argparse, email, email.policy, fcntl, hashlib, json, mailbox, os, re, time
 from pathlib import Path
 from typing import Any
 from fastmcp import FastMCP
@@ -76,6 +76,23 @@ def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0, i
         return {"status":"ok","messages":messages[start:start+limit],"total":len(messages),"offset":offset,"limit":limit,"has_more":start+limit<len(messages),"malformed":malformed}
     finally: os.close(fd)
 @mcp.tool()
+def wait_for_mail(maildir: str | None = None, timeout: float = 30, poll_interval: float = 1, include_unmatched: bool = False)->dict[str,Any]:
+    """Wait for visible mail; timeout defaults to 30s and is capped at 3600s."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 3600: return {"status":"error","message":"timeout must be a number from 0 to 3600 seconds"}
+    if isinstance(poll_interval, bool) or not isinstance(poll_interval, (int, float)) or not 0.05 <= poll_interval <= 30: return {"status":"error","message":"poll_interval must be a number from 0.05 to 30 seconds"}
+    try: path = _resolve_maildir(maildir)
+    except ValueError as exc: return {"status":"error","message":str(exc)}
+    deadline = time.monotonic() + timeout
+    while True:
+        fd = _locked_maildir(path)
+        try:
+            messages, malformed = _scan(path); messages = _visible(messages, include_unmatched)
+            if messages: return {"status":"ok","messages":messages,"total":len(messages),"malformed":malformed}
+        finally: os.close(fd)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: return {"status":"timeout","messages":[],"total":0}
+        time.sleep(min(poll_interval, remaining))
+
 def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:list[str]|None=None, include_unmatched:bool=False)->dict[str,Any]:
     """Mark matching review replies Seen; include_unmatched enables standalone use."""
     requested=list(message_ids) if message_ids is not None else ([message_id] if message_id else [])
