@@ -35,6 +35,7 @@ class ProjectConfig:
     home_read_only: tuple[Path, ...] = ()
     home_read_write: tuple[Path, ...] = ()
     personalities: dict[str, str] = field(default_factory=dict)
+    personality_include_agent_md: dict[str, bool] = field(default_factory=dict)
 
     @property
     def config_path(self) -> Path:
@@ -101,7 +102,7 @@ def load_project_config(
     except tomllib.TOMLDecodeError as err:
         raise ProjectConfigError(f"Invalid TOML in {config_path}: {err}") from err
 
-    _require_keys(data, {"version", "home", "personalities"}, "top level")
+    _require_keys(data, {"version", "home", "personalities", "personality_settings"}, "top level")
     version = data.get("version")
     if type(version) is not int or version != CONFIG_VERSION:
         raise ProjectConfigError(f"{config_path}: version must be {CONFIG_VERSION}")
@@ -126,7 +127,19 @@ def load_project_config(
         if not isinstance(name, str) or not name.strip() or not isinstance(prompt, str) or not prompt.strip():
             raise ProjectConfigError(f"{config_path}: personality names and prompt text must be non-empty strings")
         personalities[name] = prompt
-    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write, personalities=personalities)
+    settings_data = data.get("personality_settings", {})
+    if not isinstance(settings_data, dict):
+        raise ProjectConfigError(f"{config_path}: [personality_settings] must be a table")
+    include_agent_md: dict[str, bool] = {}
+    for name, settings in settings_data.items():
+        if not isinstance(name, str) or not isinstance(settings, dict):
+            raise ProjectConfigError(f"{config_path}: personality settings must be named tables")
+        _require_keys(settings, {"include_agent_md"}, f"[personality_settings.{name}]")
+        value = settings.get("include_agent_md", True)
+        if type(value) is not bool:
+            raise ProjectConfigError(f"{config_path}: personality_settings.{name}.include_agent_md must be a boolean")
+        include_agent_md[name] = value
+    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write, personalities=personalities, personality_include_agent_md=include_agent_md)
 
 
 def _require_keys(value: dict[str, Any], allowed: set[str], section: str) -> None:

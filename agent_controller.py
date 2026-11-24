@@ -39,6 +39,7 @@ from agent_store import AgentStore, AgentStoreError, validate_agent_id
 MAX_HISTORY_MESSAGES = 20_000
 MAX_HISTORY_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_MODEL_REQUEST_BYTES = 8 * 1024 * 1024
+MAX_AGENT_MD_BYTES = 32 * 1024
 _COMMIT_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 
 _ALLOWED_STATES = {
@@ -293,6 +294,21 @@ class AgentController:
         if personality != "default" and personality not in personalities:
             raise AgentControllerError(f"Unknown personality {personality!r}; configure it in .agent-sandbox.toml [personalities]")
         prompt = personalities.get(personality)
+        personality_guidance = dict(getattr(self.project_config, "personality_include_agent_md", None) or {})
+        personality_guidance.update(getattr(selected_project_config, "personality_include_agent_md", None) or {})
+        include_agent_md = personality_guidance.get(personality, True)
+        agent_md = None
+        if include_agent_md:
+            guidance_path = selected_project_root / "AGENT.md"
+            if guidance_path.is_symlink():
+                raise AgentControllerError("Target project root AGENT.md must not be a symlink")
+            try:
+                if guidance_path.exists():
+                    if not guidance_path.is_file() or guidance_path.stat().st_size > MAX_AGENT_MD_BYTES:
+                        raise AgentControllerError("Target project root AGENT.md must be a regular file no larger than 32 KiB")
+                    agent_md = guidance_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as err:
+                raise AgentControllerError(f"Could not read target project root AGENT.md: {err}") from err
         agent_id = secrets.token_hex(16)
         local_mirror: Path | None = None
         if self.project_root is not None and selected_project_root == self.project_root:
@@ -390,6 +406,7 @@ class AgentController:
                     "AGENT_BASE_COMMIT": snapshot.base_commit,
                     "PYTHONPATH": str(self.runtime_app_path),
                     **({"AGENT_SYSTEM_PROMPT": prompt} if prompt is not None else {}),
+                    **({"AGENT_PROJECT_GUIDANCE": agent_md} if agent_md else {}),
                 },
                 runtime_layout=SandboxRuntimeLayout(
                     self.runtime_layout.mounts,

@@ -22,8 +22,32 @@ review = "Check risks"
 ''')
     config = load_project_config(tmp_path)
     assert config.personalities == {"review": "Check risks"}
+    assert config.personality_include_agent_md == {}
     _write_config(tmp_path, "version = 1\n[personalities]\nreview = 4\n")
     with pytest.raises(ProjectConfigError, match="personality"):
+        load_project_config(tmp_path)
+
+
+def test_personality_can_opt_out_of_root_agent_md(tmp_path: Path) -> None:
+    _write_config(tmp_path, '''version = 1
+[personalities]
+review = "Check risks"
+[personality_settings.review]
+include_agent_md = false
+''')
+
+    config = load_project_config(tmp_path)
+
+    assert config.personality_include_agent_md == {"review": False}
+
+
+def test_personality_agent_md_setting_must_be_boolean(tmp_path: Path) -> None:
+    _write_config(tmp_path, '''version = 1
+[personality_settings.review]
+include_agent_md = "no"
+''')
+
+    with pytest.raises(ProjectConfigError, match="must be a boolean"):
         load_project_config(tmp_path)
 
 
