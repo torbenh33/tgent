@@ -180,6 +180,51 @@ async def test_stop_inactive_awaiting_review_agent_makes_it_terminal() -> None:
 
 
 @pytest.mark.anyio
+async def test_stop_live_submitted_worker_then_acknowledge_is_idempotent() -> None:
+    class Store:
+        metadata = {"agent_id": "agent", "state": "awaiting_review", "submitted_head": "a" * 40}
+        def get_metadata(self, _agent_id): return dict(self.metadata)
+        def update_metadata(self, _agent_id, values):
+            self.metadata.update(values)
+            return dict(self.metadata)
+
+    store = Store()
+    class Process:
+        returncode = None
+        def terminate(self): self.returncode = -15
+        async def wait(self): return self.returncode
+
+    class IPC:
+        async def close_worker(self): pass
+
+    class Runtime:
+        def __init__(self):
+            self.process = Process()
+            self.ipc = IPC()
+            self.stop_requested = False
+            self.monitor = asyncio.create_task(self._monitor())
+        async def _monitor(self):
+            await self.process.wait()
+            if store.metadata["state"] not in {"stopped", "failed", "reaped"}:
+                store.update_metadata("agent", {"state": "stopped", "exit_code": self.process.returncode})
+
+    import asyncio
+    runtime = Runtime()
+    controller = AgentController.__new__(AgentController)
+    controller.store = store
+    controller._runtimes = {"agent": runtime}
+    controller.resolve_agent_id = lambda agent_id: agent_id
+
+    stopped = await controller.stop_agent("agent")
+    assert stopped["state"] == "stopped"
+    assert stopped["submitted_head"] == "a" * 40
+    acknowledged = await controller.acknowledge_submitted_patch_applied("agent")
+    again = await controller.acknowledge_submitted_patch_applied("agent")
+    assert acknowledged["patch_applied_acknowledgement"]["submitted_head"] == "a" * 40
+    assert again["patch_applied_acknowledgement"] == acknowledged["patch_applied_acknowledgement"]
+
+
+@pytest.mark.anyio
 async def test_reap_rejects_awaiting_review_and_preserves_submitted_artifact(tmp_path) -> None:
     class Store:
         def __init__(self):

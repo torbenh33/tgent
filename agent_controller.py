@@ -846,9 +846,9 @@ class AgentController:
             try:
                 metadata = self.store.get_metadata(agent_id)
                 runtime = self._runtimes.get(agent_id)
-                if metadata.get("submitted_head"):
-                    results.append({"agent_id": agent_id, "status": "excluded", "reason": "submitted_patch_requires_operator_review"})
-                elif runtime is None and metadata.get("state") not in {"awaiting_review"}:
+                # Submitted patches remain protected from reaping/restarting, but
+                # stopping their worker is required before review acknowledgement.
+                if runtime is None and metadata.get("state") not in {"awaiting_review"}:
                     results.append({"agent_id": agent_id, "status": "excluded", "reason": "no_active_worker", "state": metadata.get("state")})
                 else:
                     stopped = await self.stop_agent(agent_id)
@@ -1004,17 +1004,43 @@ class AgentController:
                 self.store.update_metadata(agent_id, {"state": "stopped", "stop_reason": "operator_stopped"})
                 return self.store.get_metadata(agent_id)
             return {"agent_id": agent_id, "state": metadata.get("state"), "message": "No live worker process."}
+        # Publish stopping before teardown, but do not let an IPC/monitor failure
+        # strand durable state there after the child has exited. Process exit is
+        # authoritative; submitted-head metadata is deliberately untouched.
         runtime.stop_requested = True
         self.store.update_metadata(agent_id, {"state": "stopping"})
-        await runtime.ipc.close_worker()
-        if runtime.process.returncode is None:
-            runtime.process.terminate()
-            try:
-                await asyncio.wait_for(runtime.process.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                runtime.process.kill()
-                await runtime.process.wait()
-        await runtime.monitor
+        failure: BaseException | None = None
+        try:
+            await runtime.ipc.close_worker()
+        except BaseException as err:
+            failure = err
+        try:
+            if runtime.process.returncode is None:
+                runtime.process.terminate()
+                try:
+                    await asyncio.wait_for(runtime.process.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    runtime.process.kill()
+                    await runtime.process.wait()
+            if runtime.process.returncode is not None:
+                try:
+                    await runtime.monitor
+                except BaseException as err:
+                    if failure is None:
+                        failure = err
+                # The monitor normally commits this transition. Reconcile it here
+                # as well so a monitor race/failure cannot leave `stopping` behind.
+                latest = self.store.get_metadata(agent_id)
+                if latest.get("state") == "stopping":
+                    self.store.update_metadata(agent_id, {
+                        "state": "stopped", "stop_reason": latest.get("stop_reason", "operator_stopped"),
+                        "exit_code": runtime.process.returncode,
+                    })
+        except BaseException:
+            # Never claim inactivity until process.wait()/returncode confirms exit.
+            raise
+        if failure is not None:
+            raise failure
         return self.store.get_metadata(agent_id)
 
     async def shutdown(self) -> None:
