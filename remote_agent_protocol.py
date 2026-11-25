@@ -17,7 +17,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "review_replies", "get_submission", "get_project_repository"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "review_replies", "get_submission", "get_project_repository"})
 
 
 class RemoteProtocolError(ValueError):
@@ -54,6 +54,7 @@ def validate_request(value: object) -> dict[str, object]:
         "prepare_upload": common | {"upload_id"},
         "finalize_upload": common | {"upload_id"},
         "ensure_project": common | {"project_name", "source_path"},
+        "ensure_module": common | {"project_name", "module_target"},
         "start": common | {"upload_id", "request"},
         "status": common | {"agent_id"},
         "history": common | {"agent_id", "limit"},
@@ -94,6 +95,9 @@ def validate_request(value: object) -> dict[str, object]:
         _validate_id(value.get("upload_id"), "upload_id")
         if operation == "start" and not isinstance(value.get("request"), dict):
             raise RemoteProtocolError("start request payload must be an object")
+    elif operation == "ensure_module":
+        _string(request["project_name"], "project_name")
+        _string(request["module_target"], "module_target")
     elif operation == "ensure_project":
         if any(not isinstance(value.get(k), str) or not 1 <= len(value[k]) <= 4096 for k in ("project_name", "source_path")):
             raise RemoteProtocolError("Invalid project identity")

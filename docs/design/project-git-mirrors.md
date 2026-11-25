@@ -4,9 +4,9 @@
 
 ## Goal and scope
 
-For remote agents, make the project available on the remote host while keeping Git history separate from working-tree file transfer. This first version supports a single Git repository and does not support submodules.
+For remote agents, make the project available on the remote host while keeping Git history separate from working-tree file transfer. Root-level submodule support is limited to explicitly validated colocated sibling repositories.
 
-Assume SSH access is already configured for Git and rsync. SSH setup, credential provisioning, and submodule handling are out of scope.
+Assume SSH access is already configured for Git and rsync. SSH setup and credential provisioning are out of scope.
 
 ## Project directory
 
@@ -35,7 +35,7 @@ Repeated syncs may push the latest `HEAD` and rsync the working tree again. This
 - Mirror and agent-work-directory lifecycle management, including cleanup and garbage collection, is out of scope. The mirror may be removed manually when space is needed; no automatic cleanup is required in this version.
 - Rsync updates working-tree files only. It does not copy the source index or `.git` metadata into the agent work directory.
 - The captured commit SHA is the agent's Git base. Local uncommitted changes are transferred as working-tree content, not committed by the service.
-- No submodule discovery, transfer, or publication is supported in this first implementation. Repositories containing submodules should be rejected with a clear error until support is added.
+- Root-level submodules must use `.gitmodules` URLs exactly of the form `../sibling-name`, where the target is a safe single path component. Each checkout must be the expected sibling source repository and its `origin` must resolve to that same sibling. Absolute/schemed/credentialed URLs, nested module paths, mismatches, symlinks, dirty or untracked module content, missing pinned commits, and unmapped gitlinks fail closed. Source `.gitmodules` and commit IDs are not rewritten. Module mirrors are separate sibling bare repositories created before root refs are published; arbitrary network URLs are never fetched.
 - This workflow is for remote-agent project synchronization; it does not define project registration, cross-agent commit publication/review, mirror backup/retention, or local-agent snapshots.
 
 ## Initial tests
@@ -44,4 +44,4 @@ Repeated syncs may push the latest `HEAD` and rsync the working tree again. This
 2. Tracked edits, untracked files, and deletions in a new-start working tree are reflected according to the rsync options; continuations do not overwrite the existing agent worktree.
 3. Concurrent pushes may move remote refs, but each start/continuation checks out its recorded base-commit SHA; a new sync transfers the current working tree again.
 4. An interrupted push or rsync is reported as a failed sync; retrying performs the workflow again.
-5. Project paths map consistently to remote directory names, and repositories with submodules fail clearly.
+5. Project paths map consistently to remote directory names; unsupported or unsafe submodule layouts fail clearly.

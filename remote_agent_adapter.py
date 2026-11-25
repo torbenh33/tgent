@@ -8,7 +8,9 @@ import subprocess
 import tempfile
 import uuid
 import warnings
-from pathlib import Path
+import configparser
+import re
+from pathlib import Path, PurePosixPath
 
 from remote_agent_config import RemoteAgentConfig
 from remote_agent_protocol import RemoteAgentClient, RemoteProtocolError, validate_request
@@ -20,6 +22,59 @@ class RemoteAgentAdapterError(RuntimeError):
 
 def _project_name(project: Path) -> str:
     return str(project).replace(os.sep, "_")
+
+
+def _read_submodules(project: Path, base: str) -> list[tuple[str, str, Path, str]]:
+    """Validate root-level colocated sibling submodules and their pinned commits."""
+    config = project / ".gitmodules"
+    if not config.exists():
+        return []
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read(config, encoding="utf-8")
+    except (OSError, configparser.Error) as err:
+        raise RemoteAgentAdapterError(f"Invalid .gitmodules: {err}") from err
+    entries: dict[str, str] = {}
+    targets: set[str] = set()
+    for section in parser.sections():
+        if not section.startswith('submodule "') or not parser.has_option(section, "path") or not parser.has_option(section, "url"):
+            raise RemoteAgentAdapterError("Unsupported .gitmodules entry")
+        path, url = parser.get(section, "path"), parser.get(section, "url")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", path) or path in {".", ".."}:
+            raise RemoteAgentAdapterError(f"Only root-level submodule paths are supported: {path}")
+        if not re.fullmatch(r"\.\./[A-Za-z0-9._-]+", url):
+            raise RemoteAgentAdapterError(f"Submodule URL must be a safe sibling path: {url}")
+        target = url[3:]
+        if target in targets:
+            raise RemoteAgentAdapterError(f"Submodule mirror target collision: {target}")
+        targets.add(target)
+        entries[path] = target
+    result = []
+    tree = subprocess.run(["git", "-C", str(project), "ls-tree", "-r", "-z", base], capture_output=True, check=True).stdout
+    for item in tree.split(b"\0"):
+        if not item.startswith(b"160000 commit "):
+            continue
+        meta, raw_path = item.split(b"\\t", 1)
+        sha = meta.decode().split()[2]
+        path = raw_path.decode()
+        if path not in entries:
+            raise RemoteAgentAdapterError(f"Gitlink has no .gitmodules mapping: {path}")
+        checkout = project / path
+        if checkout.is_symlink() or not checkout.is_dir():
+            raise RemoteAgentAdapterError(f"Submodule checkout missing or symlinked: {path}")
+        source = checkout.resolve(strict=True)
+        origin = subprocess.run(["git", "-C", str(source), "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
+        expected = (project.parent / entries[path]).resolve(strict=True)
+        if source != expected or Path(origin).resolve(strict=True) != expected:
+            raise RemoteAgentAdapterError(f"Submodule origin does not prove colocated sibling repository: {path}")
+        pinned = subprocess.run(["git", "-C", str(source), "rev-parse", "--verify", f"{sha}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
+        if pinned != sha:
+            raise RemoteAgentAdapterError(f"Pinned submodule commit unavailable: {path}@{sha}")
+        dirty = subprocess.run(["git", "-C", str(source), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout
+        if dirty:
+            raise RemoteAgentAdapterError(f"Submodule {path} is dirty or has untracked files; commit changes first")
+        result.append((path, entries[path], source, sha))
+    return result
 
 
 class RemoteAgentAdapter:
@@ -40,8 +95,9 @@ class RemoteAgentAdapter:
                 raise RemoteAgentAdapterError("Invalid recorded base commit")
             tree = subprocess.run([*git, "ls-tree", "-r", "-z", base], capture_output=True, check=True).stdout
             index = subprocess.run([*git, "ls-files", "--stage", "-z"], capture_output=True, check=True).stdout
-            if any(entry.startswith(b"160000 ") for data in (tree, index) for entry in data.split(b"\0") if entry):
-                raise RemoteAgentAdapterError("Remote project synchronization does not support submodules")
+            modules = _read_submodules(project, base)
+            if any(entry.startswith(b"160000 ") for entry in index.split(b"\0") if entry) and not modules:
+                raise RemoteAgentAdapterError("Index contains an unmapped submodule gitlink")
             name = _project_name(project)
             if expected_name is not None and name != expected_name:
                 raise RemoteAgentAdapterError("Continuation project does not match the agent project")
@@ -50,6 +106,10 @@ class RemoteAgentAdapter:
                 warnings.warn(f"Project mirror name collision: {name}", RuntimeWarning)
             remote = str(self.config.project_root_dir / name)
             destination = f"{self.config.ssh_host}:{shlex.quote(remote)}"
+            for path, target, source, pinned in modules:
+                self._request("ensure_module", project_name=name, module_target=target)
+                module_remote = str(self.config.project_root_dir / target)
+                subprocess.run(["git", "-C", str(source), "push", f"{self.config.ssh_host}:{shlex.quote(module_remote)}", "+refs/*:refs/*", f"{pinned}:refs/agent-sync/{pinned}"], check=True, capture_output=True)
             subprocess.run([*git, "push", destination, "+refs/*:refs/*", f"{base}:refs/agent-sync/{base}"], check=True, capture_output=True)
             if not upload_files:
                 return name, base, None

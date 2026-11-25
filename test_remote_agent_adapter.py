@@ -125,7 +125,7 @@ def test_continue_with_project_rejects_submodule_gitlinks_before_staging(tmp_pat
     client = _FakeClient([{"ok": True, "result": {"base_commit": base, "project_name": str(project).replace("/", "_")}}])
     adapter = RemoteAgentAdapter(RemoteAgentConfig("beep", PurePosixPath("/srv/tgent")), client=client)
 
-    with pytest.raises(RemoteAgentAdapterError, match="does not support submodules"):
+    with pytest.raises(RemoteAgentAdapterError, match="unmapped submodule gitlink"):
         adapter.continue_agent("agent-1", [], project_root=project)
 
     assert [m["operation"] for m in client.messages] == ["status"]

@@ -134,6 +134,7 @@ class RemoteAgentService:
                 "history": self._history,
                 "continue": self._continue,
                 "ensure_project": self._ensure_project,
+                "ensure_module": self._ensure_module,
                 "stop": self._stop,
                 "stop_agents": self._stop_agents,
                 "restart_agents": self._restart_agents,
@@ -274,6 +275,16 @@ class RemoteAgentService:
         if repository.is_symlink():
             raise RemoteProtocolError("Project mirror must not be a symlink")
         return repository
+
+    async def _ensure_module(self, request):
+        name, target = request["project_name"], request["module_target"]
+        if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target) or target in {".", ".."}:
+            raise RemoteProtocolError("Invalid sibling module mirror name")
+        repository = Path(str(self.config.project_root_dir)) / target
+        if repository.is_symlink():
+            raise RemoteProtocolError("Module mirror must not be a symlink")
+        subprocess.run(["git", "init", "--bare", str(repository)], check=True, capture_output=True)
+        return {"status": "ready"}
 
     async def _ensure_project(self, request):
         name, source = request["project_name"], request["source_path"]
