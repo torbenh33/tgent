@@ -760,8 +760,9 @@ class RemoteAgentService:
                     agent_id = metadata_path.parent.name
                     metadata = self.controller.store.get_metadata(agent_id)
                     revision = metadata.get("updated_at")
-                    if metadata.get("state") == "halted" and revision is not None and (agent_id, revision) not in known_halts:
-                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": metadata.get("stop_reason") or "service_restart", "question": metadata.get("operator_question") or self._preceding_agent_message(agent_id), "state_revision": revision})
+                    if metadata.get("state") in {"halted", "awaiting_operator"} and revision is not None and (agent_id, revision) not in known_halts:
+                        stop_reason = metadata.get("stop_reason") or ("awaiting_operator" if metadata.get("state") == "awaiting_operator" else "service_restart")
+                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": stop_reason, "question": metadata.get("operator_question") or self._preceding_agent_message(agent_id), "state_revision": revision})
             for event_path in sorted(events_dir.glob("*.json")):
                 try:
                     event = json.loads(event_path.read_text(encoding="utf-8"))
@@ -802,6 +803,8 @@ class RemoteAgentService:
                             reason = details.get("stop_reason")
                             if reason == "awaiting_command":
                                 reason_text = "Awaiting your command"
+                            elif reason == "awaiting_operator":
+                                reason_text = "Awaiting your response"
                             elif reason in {"service_restart", "service_restarted"}:
                                 reason_text = "Service restarted; agent was halted (not awaiting a command)"
                             else:

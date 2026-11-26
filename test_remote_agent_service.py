@@ -547,6 +547,34 @@ def test_halted_awaiting_command_reconciles_once_with_question_context(tmp_path)
     assert "\\n" not in body
 
 
+def test_awaiting_operator_state_reconciles_halt_event_with_question(tmp_path):
+    from email import message_from_string, policy
+    from types import SimpleNamespace
+
+    state = tmp_path / "state"
+    agent_dir = state / "a43ab792370bb9e731ea2a12c006d759"
+    agent_dir.mkdir(parents=True)
+    (state / "submissions").mkdir()
+    question = "Which deployment option should I use?"
+    metadata = {"agent_id": agent_dir.name, "state": "awaiting_operator", "stop_reason": "awaiting_operator", "operator_question": question, "updated_at": 123.5}
+    (agent_dir / "metadata.json").write_text(json.dumps(metadata))
+    store = SimpleNamespace(state_root=state, get_metadata=lambda agent_id: json.loads((state / agent_id / "metadata.json").read_text()))
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=store)
+
+    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
+    assert len(first) == len(second) == 1
+    assert first[0]["event_id"] == second[0]["event_id"]
+    assert first[0]["kind"] == "halt"
+    message = message_from_string(first[0]["message"], policy=policy.default)
+    body = message.get_content()
+    assert "State: awaiting_operator" in body
+    assert "Reason: Awaiting your response" in body
+    assert question in body
+
+
 def test_service_restart_halt_message_is_clear_and_threaded(tmp_path):
     from email import message_from_string, policy
     from types import SimpleNamespace
