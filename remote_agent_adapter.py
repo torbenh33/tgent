@@ -74,17 +74,10 @@ def _read_submodules(project: Path, base: str) -> list[tuple[str, str, Path, str
             if checkout.is_symlink() or not checkout.is_dir():
                 raise RemoteAgentAdapterError(f"Submodule checkout missing or symlinked: {prefix}{path}")
             source = checkout.resolve(strict=True)
-            expected = (repo.parent / entries[path]).resolve(strict=True)
-            if source != expected:
-                raise RemoteAgentAdapterError(f"Submodule checkout is not the declared sibling: {prefix}{path}")
             try:
-                origin = subprocess.run(["git", "-C", str(source), "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
-                origin_path = Path(origin).resolve(strict=True)
                 pinned = subprocess.run(["git", "-C", str(source), "rev-parse", "--verify", f"{sha}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
             except (OSError, subprocess.CalledProcessError) as err:
-                raise RemoteAgentAdapterError(f"Submodule origin or pinned commit unavailable: {prefix}{path}@{sha}") from err
-            if origin_path != expected:
-                raise RemoteAgentAdapterError(f"Submodule origin mismatch: {prefix}{path}")
+                raise RemoteAgentAdapterError(f"Submodule checkout or pinned commit unavailable: {prefix}{path}@{sha}") from err
             if pinned != sha:
                 raise RemoteAgentAdapterError(f"Pinned submodule commit mismatch: {prefix}{path}@{sha}")
             dirty = subprocess.run(["git", "-C", str(source), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout
