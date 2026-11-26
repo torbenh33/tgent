@@ -270,7 +270,7 @@ def test_remote_service_lifecycle_pins_runtime_version(tmp_path: Path, monkeypat
             name = str(project).replace("/", "_")
             await service._ensure_project({"project_name": name, "source_path": str(project)})
             base = subprocess.check_output(["git", "-C", str(project), "rev-parse", "HEAD"], text=True).strip()
-            _git(project, "push", str(config.project_root_dir / name), "+refs/*:refs/*", f"{base}:refs/agent-sync/{base}")
+            _git(project, "push", str(config.project_root_dir / name / "root"), "+refs/*:refs/*", f"{base}:refs/agent-sync/{base}")
             finalized = await service._dispatch({
                 "schema_version": 1,
                 "operation": "finalize_upload",
@@ -301,7 +301,7 @@ def test_remote_service_lifecycle_pins_runtime_version(tmp_path: Path, monkeypat
             assert status["ok"] is True
             assert status["result"]["runtime_version"] == "runtime-1"
             snapshot = Path(status["result"]["snapshot_project"])
-            mirror = Path(str(config.project_root_dir / name))
+            mirror = Path(str(config.project_root_dir / name / "root"))
             assert (snapshot / ".git/objects/info/alternates").read_text().strip() == str(mirror / "objects")
             assert subprocess.check_output(["git", "-C", str(snapshot), "rev-parse", "HEAD"], text=True).strip() == base
             for ref in ("refs/heads/feature/test", "refs/tags/v-test", "refs/custom/test"):

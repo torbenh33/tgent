@@ -271,8 +271,8 @@ class RemoteAgentService:
     def _repository(self, name):
         if not isinstance(name, str) or not name.startswith("_") or name in {"_", "_.."} or "/" in name or "\x00" in name:
             raise RemoteProtocolError("Invalid project mirror name")
-        repository = Path(str(self.config.project_root_dir)) / name
-        if repository.is_symlink():
+        repository = Path(str(self.config.project_root_dir)) / name / "root"
+        if repository.is_symlink() or repository.parent.is_symlink():
             raise RemoteProtocolError("Project mirror must not be a symlink")
         return repository
 
@@ -280,8 +280,9 @@ class RemoteAgentService:
         name, target = request["project_name"], request["module_target"]
         if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target) or target in {".", ".."}:
             raise RemoteProtocolError("Invalid sibling module mirror name")
-        repository = Path(str(self.config.project_root_dir)) / target
-        if repository.is_symlink():
+        project_dir = self._repository(name).parent
+        repository = project_dir / target
+        if repository.is_symlink() or project_dir.is_symlink():
             raise RemoteProtocolError("Module mirror must not be a symlink")
         subprocess.run(["git", "init", "--bare", str(repository)], check=True, capture_output=True)
         return {"status": "ready"}
@@ -528,7 +529,7 @@ class RemoteAgentService:
             raise RuntimeError("Submission version identity is invalid")
         registered = self.controller.store.get_metadata(agent_id)
         mirror = Path(registered.get("project_mirror", ""))
-        if mirror.parent != Path(str(self.config.project_root_dir)) or mirror.is_symlink():
+        if mirror.name != "root" or mirror.parent.parent != Path(str(self.config.project_root_dir)) or mirror.parent.is_symlink() or mirror.is_symlink():
             raise RuntimeError("Unsafe registered project mirror")
         ref = f"refs/agent-submissions/{identity}/v{version}"
         if metadata.get("ref") != ref:
@@ -543,7 +544,7 @@ class RemoteAgentService:
         integration_ref = f"refs/heads/{branch}"
         if subprocess.run(("git", "--git-dir", str(mirror), "show-ref", "--verify", "--quiet", integration_ref)).returncode == 0:
             raise RuntimeError("Integration branch already exists; refusing to overwrite it")
-        target = Path(str(self.config.project_root_dir)) / f"integration-{identity}-v{version}"
+        target = mirror.parent / f"integration-{identity}-v{version}"
         subprocess.run(("git", "--git-dir", str(mirror), "worktree", "add", "-b", branch, str(target), base), check=True, capture_output=True, text=True)
         try:
             subprocess.run(("git", "-C", str(target), "merge", "--no-edit", "--no-ff", head), check=True, capture_output=True, text=True)
@@ -589,7 +590,7 @@ class RemoteAgentService:
         if not isinstance(mirror_value, str):
             raise RuntimeError("Registered project mirror is unavailable")
         mirror = Path(mirror_value)
-        if mirror.parent != Path(str(self.config.project_root_dir)) or mirror.is_symlink():
+        if mirror.name != "root" or mirror.parent.parent != Path(str(self.config.project_root_dir)) or mirror.parent.is_symlink() or mirror.is_symlink():
             raise RuntimeError("Unsafe registered project mirror")
         ref = metadata.get("ref")
         if not isinstance(ref, str) or not ref.startswith("refs/agent-submissions/"):
@@ -917,7 +918,7 @@ def publish_submission(params: dict[str, Any], *, state_dir: Path, project_root_
     if not isinstance(mirror_value, str):
         raise RuntimeError("Agent has no registered project mirror")
     mirror = Path(mirror_value)
-    if mirror.parent != project_root_dir:
+    if mirror.name != "root" or mirror.parent.parent != project_root_dir or mirror.parent.is_symlink() or mirror.is_symlink():
         raise RuntimeError("Registered project mirror is outside the managed project directory")
     metadata_dir = state_dir / "submissions"
     _managed_directory(metadata_dir)

@@ -196,7 +196,8 @@ def test_submit_patch_generates_and_stores_mbox_without_local_review_export(
         git("add", "file.txt")
         git("commit", "-qm", subject)
     head = git("rev-parse", "HEAD")
-    mirror = tmp_path / "project-mirror"
+    mirror = tmp_path / "_test_project" / "root"
+    mirror.parent.mkdir()
     subprocess.run(("git", "init", "--bare", "-q", str(mirror)), check=True)
     git("push", str(mirror), f"{base}:refs/heads/base")
     registered = {"snapshot_project": str(source), "snapshot_root": str(tmp_path), "base_commit": base, "project_mirror": str(mirror)}
@@ -270,7 +271,8 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     subprocess.run(("git", "-C", str(source), "add", "file.txt"), check=True)
     subprocess.run(("git", "-C", str(source), "commit", "-qm", "submission"), check=True)
     head = subprocess.run(("git", "-C", str(source), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
-    mirror = tmp_path / "managed-project-mirror"
+    mirror = tmp_path / "_test_project" / "root"
+    mirror.parent.mkdir()
     subprocess.run(("git", "init", "--bare", "-q", str(mirror)), check=True)
     registered = {
         "snapshot_project": str(source), "snapshot_root": str(source.parent),
@@ -347,7 +349,8 @@ def _published_review_fixture(tmp_path: Path, agent_id="agent-review"):
     git("commit", "-qam", "follow-up change")
     head = git("rev-parse", "HEAD")
     git("update-ref", "refs/heads/submitted", head)
-    mirror = tmp_path / "managed-project.git"
+    mirror = tmp_path / "_test_project" / "root"
+    mirror.parent.mkdir()
     subprocess.run(("git", "init", "--bare", "-q", str(mirror)), check=True)
     subprocess.run(("git", "--git-dir", str(mirror), "config", "user.name", "Test"), check=True)
     subprocess.run(("git", "--git-dir", str(mirror), "config", "user.email", "test@example.invalid"), check=True)
@@ -667,6 +670,23 @@ def test_waiting_question_reconciliation_is_idempotent_and_rearms_after_clear(tm
     events = [json.loads(path.read_text()) for path in (state / "lifecycle-events").glob("*.json")]
     assert len(events) == 2
     assert events[0]["event_id"] != events[1]["event_id"]
+
+
+def test_project_and_module_mirrors_are_nested_under_project_root(tmp_path):
+    import asyncio
+    from remote_agent_service import RemoteAgentService
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    from types import SimpleNamespace
+    service.config = SimpleNamespace(project_root_dir=tmp_path)
+
+    async def check():
+        await service._ensure_project({"project_name": "_home_torbenh_cvs_submodtest", "source_path": "/home/torbenh/cvs/submodtest"})
+        await service._ensure_module({"project_name": "_home_torbenh_cvs_submodtest", "module_target": "tgent"})
+
+    asyncio.run(check())
+    project_dir = tmp_path / "_home_torbenh_cvs_submodtest"
+    assert (project_dir / "root" / "HEAD").is_file()
+    assert (project_dir / "tgent" / "HEAD").is_file()
 
 
 def test_project_mirror_collision_warns_and_allows_both_paths(tmp_path):
