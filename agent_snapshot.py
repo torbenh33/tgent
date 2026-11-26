@@ -252,10 +252,9 @@ def create_project_snapshot_from_mirror(
     submodules are initialized before the overlay, and their paths are excluded
     from the overlay so the uploaded checkout cannot replace them.
     """
-    try:
-        source = discover_project_root(overlay_source)
-    except ProjectRootError as err:
-        raise SnapshotError(str(err)) from err
+    source = Path(overlay_source).expanduser().resolve(strict=True)
+    if not source.is_dir() or source.is_symlink():
+        raise SnapshotError(f"Uploaded project overlay must be a real directory: {source}")
     mirror_path = Path(mirror).expanduser().absolute()
     destination = Path(snapshot_root).expanduser().absolute()
     if mirror_path.is_symlink() or not mirror_path.is_dir():
