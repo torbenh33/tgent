@@ -148,7 +148,6 @@ def validate_request(value: object) -> dict[str, object]:
             raise RemoteProtocolError("reason must be null or a string of at most 4000 characters")
         if operation == "set_tools":
             tools = value.get("tools")
-            import re
             if (
                 not isinstance(tools, list)
                 or len(tools) > 256
