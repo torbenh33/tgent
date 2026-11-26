@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -96,8 +97,17 @@ def validate_request(value: object) -> dict[str, object]:
         if operation == "start" and not isinstance(value.get("request"), dict):
             raise RemoteProtocolError("start request payload must be an object")
     elif operation == "ensure_module":
-        _string(request["project_name"], "project_name")
-        _string(request["module_target"], "module_target")
+        project_name = value.get("project_name")
+        module_target = value.get("module_target")
+        if not isinstance(project_name, str) or not 1 <= len(project_name) <= 4096:
+            raise RemoteProtocolError("Invalid project name")
+        if (
+            not isinstance(module_target, str)
+            or len(module_target) > 128
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", module_target) is None
+            or module_target in {".", ".."}
+        ):
+            raise RemoteProtocolError("Invalid module target")
     elif operation == "ensure_project":
         if any(not isinstance(value.get(k), str) or not 1 <= len(value[k]) <= 4096 for k in ("project_name", "source_path")):
             raise RemoteProtocolError("Invalid project identity")
