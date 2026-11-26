@@ -643,6 +643,18 @@ class AgentWorker:
                 continue
             if command.get("command") == "shutdown":
                 return False
+            if command.get("command") == "operator_response":
+                response = "\n".join(str(m.get("content", "")) for m in command.get("messages", []) if isinstance(m, dict))
+                tool_call = next((call for item in reversed(self.history) if item.get("role") == "assistant"
+                                  for call in item.get("tool_calls", [])
+                                  if call.get("function", {}).get("name") == "ask_operator" and
+                                  not any(msg.get("role") == "tool" and msg.get("tool_call_id") == call.get("id") for msg in self.history)), None)
+                if tool_call is None:
+                    raise WorkerError("Operator response has no pending ask_operator call")
+                await self._persist([{"role": "tool", "tool_call_id": tool_call["id"],
+                                      "content": _format_tool_result({"response": response}), "id": secrets.token_hex(16)}])
+                await self.client.request("agent.update_state", {"state": "running"})
+                return True
             if command.get("command") in {"continue", "review_feedback"}:
                 await self._discover_mcp_tools()
                 fresh = await self.client.request("history.get", {})

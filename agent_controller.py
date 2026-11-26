@@ -640,7 +640,7 @@ class AgentController:
         if not isinstance(message, str) or not message.strip() or len(message) > 20_000:
             raise AgentControllerError("message must be a non-empty string of at most 20000 characters")
         self.store.update_metadata(agent_id, {
-            "state": "halted", "stop_reason": "awaiting_command", "operator_question": message,
+            "state": "awaiting_operator", "stop_reason": "awaiting_operator", "operator_question": message,
             "operator_response": None,
         })
         runtime = self._runtimes[agent_id]
@@ -902,13 +902,17 @@ class AgentController:
             raise AgentControllerError("model must be a non-empty string of at most 200 characters")
         if reasoning_effort is not None and (not isinstance(reasoning_effort, str) or reasoning_effort not in {"none", "low", "medium", "high"}):
             raise AgentControllerError("reasoning_effort must be one of: none, low, medium, high")
-        if validate.get("state") not in {"halted", "stopped", "awaiting_review", "review_received"}:
+        if validate.get("state") not in {"halted", "stopped", "awaiting_operator", "awaiting_review", "review_received"}:
             raise AgentControllerError(f"Agent cannot continue from state {validate.get('state')}")
         if not messages or any(not isinstance(message, dict) for message in messages):
             raise AgentControllerError("continue requires one or more message objects")
         runtime = self._runtimes.get(agent_id)
-        if (validate.get("stop_reason") == "awaiting_command" and runtime is not None
+        if (validate.get("stop_reason") in {"awaiting_review", "awaiting_operator"} and runtime is not None
                 and runtime.process.returncode is None):
+            if validate.get("stop_reason") == "awaiting_operator":
+                self.store.update_metadata(agent_id, {"state": "running", "stop_reason": "operator_response_queued"})
+                await runtime.commands.put({"command": "operator_response", "messages": messages})
+                return {"agent_id": agent_id, "state": "running", "queued_messages": len(messages)}
             self.store.append_history(agent_id, messages)
             await runtime.commands.put({"command": "review_feedback", "messages": messages})
             return {"agent_id": agent_id, "state": "review_received", "queued_messages": len(messages)}
@@ -916,7 +920,7 @@ class AgentController:
             # Stopped is an operator-requested termination (or controller shutdown),
             # while halted is a worker's natural completion. Both are recoverable
             # only when no patch has already been submitted.
-            if validate.get("state") not in {"halted", "stopped"}:
+            if validate.get("state") not in {"halted", "stopped", "awaiting_operator"}:
                 raise AgentControllerError("Only inactive halted or stopped agents can be restarted")
             if validate.get("submitted_head"):
                 raise AgentControllerError("An agent with a submitted patch cannot be restarted")
@@ -934,9 +938,8 @@ class AgentController:
                 raise AgentControllerError("Agent restart is already in progress")
             pending_question = validate.get("operator_question")
             if pending_question is not None:
-                # The worker persisted the assistant tool call before blocking in
-                # ask_operator. Reconcile it with a tool result before replaying
-                # history to the provider; never append operator text as a user turn.
+                # A question is answered only by the distinct operator continuation;
+                # reconcile its saved assistant call into a tool result.
                 response = validate.get("operator_response")
                 if response is None:
                     response = "\n".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
