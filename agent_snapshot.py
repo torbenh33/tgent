@@ -239,6 +239,109 @@ def create_project_snapshot(
             raise
         raise SnapshotError(f"Failed to create snapshot: {err}") from err
 
+def create_project_snapshot_from_mirror(
+    mirror: str | os.PathLike[str],
+    overlay_source: str | os.PathLike[str],
+    snapshot_root: str | os.PathLike[str],
+    base_commit: str,
+) -> ProjectSnapshot:
+    """Clone a bare project mirror directly into a private agent snapshot.
+
+    ``overlay_source`` supplies uploaded working-tree files; Git metadata and
+    the checked-out base commit come only from the managed bare mirror. Pinned
+    submodules are initialized before the overlay, and their paths are excluded
+    from the overlay so the uploaded checkout cannot replace them.
+    """
+    try:
+        source = discover_project_root(overlay_source)
+    except ProjectRootError as err:
+        raise SnapshotError(str(err)) from err
+    mirror_path = Path(mirror).expanduser().absolute()
+    destination = Path(snapshot_root).expanduser().absolute()
+    if mirror_path.is_symlink() or not mirror_path.is_dir():
+        raise SnapshotError(f"Project mirror must be a real directory: {mirror_path}")
+    if destination.exists():
+        raise SnapshotError(f"Snapshot destination already exists: {destination}")
+    if (destination == source or destination.is_relative_to(source) or source.is_relative_to(destination)
+            or destination == mirror_path or destination.is_relative_to(mirror_path) or mirror_path.is_relative_to(destination)):
+        raise SnapshotError("Snapshot destination must not overlap the source checkout or project mirror")
+    if not isinstance(base_commit, str) or len(base_commit) not in {40, 64} or any(c not in "0123456789abcdefABCDEF" for c in base_commit):
+        raise SnapshotError("Snapshot base commit must be a full hexadecimal object ID")
+
+    try:
+        bare = subprocess.run(
+            ["git", "--git-dir", str(mirror_path), "rev-parse", "--is-bare-repository"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        if bare.returncode or bare.stdout.strip() != "true":
+            raise SnapshotError("Project mirror is not a valid bare Git repository")
+        destination.mkdir(parents=True, mode=0o700)
+        project_copy = destination / "project"
+        clone = subprocess.run(
+            ["git", "clone", "--no-checkout", "--no-hardlinks", str(mirror_path), str(project_copy)],
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if clone.returncode:
+            raise SnapshotError(clone.stderr.strip() or "Could not clone project mirror")
+        checkout = subprocess.run(
+            ["git", "-C", str(project_copy), "checkout", "--detach", base_commit],
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        if checkout.returncode:
+            raise SnapshotError(checkout.stderr.strip() or f"Could not check out base commit {base_commit}")
+        gitlinks = subprocess.run(
+            ["git", "-C", str(project_copy), "ls-files", "--stage", "-z"],
+            capture_output=True, check=False, timeout=30,
+        )
+        if gitlinks.returncode:
+            raise SnapshotError(gitlinks.stderr.decode(errors="replace").strip() or "Could not inspect snapshot gitlinks")
+        submodule_paths = []
+        for entry in gitlinks.stdout.split(b"\0"):
+            if not entry:
+                continue
+            metadata, raw_path = entry.split(b"\t", 1)
+            if metadata.split(b" ", 1)[0] == b"160000":
+                submodule_paths.append(os.fsdecode(raw_path))
+
+        # Populate pinned submodule worktrees from the cloned repository before
+        # applying uploaded superproject files. Exclude those paths from rsync:
+        # the uploaded checkout must not replace or delete the mirror-derived
+        # submodule contents (especially with --delete enabled).
+        submodules = subprocess.run(
+            ["git", "-C", str(project_copy), "submodule", "update", "--init", "--recursive"],
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if submodules.returncode:
+            detail = submodules.stderr.strip() or submodules.stdout.strip() or "git submodule update failed"
+            raise SnapshotError(f"Could not populate snapshot submodules: {detail}")
+
+        overlay_command = [
+            "rsync", "-a", "--checksum", "--exclude", ".git", "--delete",
+            *(f"--exclude=/{path}/" for path in submodule_paths),
+            str(source) + "/", str(project_copy) + "/",
+        ]
+        overlay = subprocess.run(
+            overlay_command,
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if overlay.returncode:
+            raise SnapshotError(overlay.stderr.strip() or "Could not overlay uploaded project files")
+        verify = subprocess.run(
+            ["git", "-C", str(project_copy), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        if verify.returncode or Path(verify.stdout.strip()).resolve() != project_copy.resolve():
+            raise SnapshotError(verify.stderr.strip() or "Snapshot Git root did not resolve to the cloned project")
+        if _base_commit(project_copy).lower() != base_commit.lower():
+            raise SnapshotError("Snapshot HEAD differs from requested base commit")
+        (destination / _SNAPSHOT_MARKER).write_text("agent snapshot v1\n", encoding="utf-8")
+        return ProjectSnapshot(destination, project_copy, base_commit.lower(), False)
+    except Exception as err:
+        shutil.rmtree(destination, ignore_errors=True)
+        if isinstance(err, SnapshotError):
+            raise
+        raise SnapshotError(f"Failed to create snapshot from project mirror: {err}") from err
+
 
 def remove_project_snapshot(snapshot: ProjectSnapshot | str | os.PathLike[str]) -> None:
     """Remove a snapshot root, rejecting filesystem roots and symlink roots."""

@@ -33,7 +33,13 @@ from agent_sandbox import (
     build_runtime_layout,
     build_sandbox_command,
 )
-from agent_snapshot import ProjectSnapshot, SnapshotError, create_project_snapshot, remove_project_snapshot
+from agent_snapshot import (
+    ProjectSnapshot,
+    SnapshotError,
+    create_project_snapshot,
+    create_project_snapshot_from_mirror,
+    remove_project_snapshot,
+)
 from agent_store import AgentStore, AgentStoreError, validate_agent_id
 
 MAX_HISTORY_MESSAGES = 20_000
@@ -337,7 +343,12 @@ class AgentController:
         created = False
         try:
             mirror = Path(_mirror_path).resolve(strict=True) if _mirror_path is not None else None
-            snapshot = create_project_snapshot(selected_project_root, destination, trusted_mirror=mirror) if mirror else create_project_snapshot(selected_project_root, destination)
+            if mirror is not None and _base_commit is not None:
+                snapshot = create_project_snapshot_from_mirror(
+                    mirror, selected_project_root, destination, _base_commit,
+                )
+            else:
+                snapshot = create_project_snapshot(selected_project_root, destination, trusted_mirror=mirror) if mirror else create_project_snapshot(selected_project_root, destination)
             if _sync_checkout is not None:
                 subprocess.run(["rsync", "-a", "--checksum", "--delete", "--exclude", ".git", str(_sync_checkout) + "/", str(snapshot.project_root) + "/"], check=True)
             _configure_snapshot_git_identity(selected_project_root, snapshot.project_root)
