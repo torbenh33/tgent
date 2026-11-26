@@ -287,6 +287,13 @@ class AgentController:
             if self.project_root is None:
                 raise AgentControllerError("A project source is required for this controller")
             selected_project_root = self.project_root
+        elif _mirror_path is not None and _base_commit is not None:
+            # Remote uploads are overlays, not Git checkouts: the authoritative
+            # Git repository is the managed bare mirror. Accept the managed
+            # upload directory directly instead of requiring its .git entry.
+            selected_project_root = Path(source_root).expanduser().resolve(strict=True)
+            if not selected_project_root.is_dir():
+                raise AgentControllerError("Uploaded project overlay must be a directory")
         else:
             selected_project_root = discover_project_root(source_root)
         selected_project_config = (
