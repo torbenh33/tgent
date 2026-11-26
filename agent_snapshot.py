@@ -91,19 +91,6 @@ def _validate_self_contained_source(project_root: Path, git_dir: Path, common_di
             if trusted_mirror is None or path.is_symlink() or path.read_text().splitlines() != [str(trusted_mirror / "objects")]:
                 raise SnapshotError("Git object alternates are unsupported; refusing a non-self-contained snapshot")
 
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(project_root), "ls-files", "--stage", "-z"],
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as err:
-        raise SnapshotError(f"Could not inspect tracked files for submodules: {err}") from err
-    if proc.returncode != 0:
-        raise SnapshotError(proc.stderr.decode("utf-8", errors="replace").strip() or "git ls-files failed")
-    if any(entry.startswith(b"160000 ") for entry in proc.stdout.split(b"\x00") if entry):
-        raise SnapshotError("Repositories containing submodules are not yet supported for snapshots")
 
 
 def _worktree_admin_dir(project_root: Path, git_dir: Path, common_dir: Path) -> Path:
@@ -186,6 +173,19 @@ def create_project_snapshot(
                         shutil.rmtree(other_admin)
             (copied_admin / "gitdir").write_text(f"{project_copy / '.git'}\n", encoding="utf-8")
             (project_copy / ".git").write_text(f"gitdir: {copied_admin}\n", encoding="utf-8")
+
+        # Populate gitlinks in the private checkout. This also initializes nested
+        # submodules; their remotes must be available to the snapshot process.
+        submodules = subprocess.run(
+            ["git", "-C", str(project_copy), "submodule", "update", "--init", "--recursive"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        if submodules.returncode != 0:
+            detail = submodules.stderr.strip() or submodules.stdout.strip() or "git submodule update failed"
+            raise SnapshotError(f"Could not populate snapshot submodules: {detail}")
 
         verify = subprocess.run(
             ["git", "-C", str(project_copy), "rev-parse", "--show-toplevel"],

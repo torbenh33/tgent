@@ -60,6 +60,30 @@ def _assert_snapshot_is_independent(source: Path, snapshot_root: Path) -> None:
     assert _git(source, "rev-parse", "HEAD") == source_head
 
 
+def test_snapshot_initializes_submodules(tmp_path: Path) -> None:
+    submodule = tmp_path / "submodule"
+    _init_repo(submodule)
+    source = tmp_path / "repo"
+    _init_repo(source)
+    _git(source, "config", "protocol.file.allow", "always")
+    # Use a local bare remote, as project submodule URLs should be fetchable
+    # when the snapshot is constructed.
+    bare = tmp_path / "submodule.git"
+    subprocess.run(["git", "clone", "--bare", str(submodule), str(bare)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(source), "-c", "protocol.file.allow=always", "submodule", "add", str(bare), "nested"],
+        check=True, capture_output=True,
+    )
+    _git(source, "commit", "-am", "add submodule")
+
+    snapshot = _snapshot_or_skip(source, tmp_path / "snapshot-submodule")
+    try:
+        assert (snapshot.project_root / "nested" / "tracked.txt").read_text(encoding="utf-8") == "base\n"
+        assert _git(snapshot.project_root / "nested", "rev-parse", "HEAD") == _git(submodule, "rev-parse", "HEAD")
+    finally:
+        remove_project_snapshot(snapshot)
+
+
 def test_snapshot_regular_checkout_is_independent(tmp_path: Path) -> None:
     source = tmp_path / "repo"
     _init_repo(source)
