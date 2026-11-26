@@ -282,6 +282,35 @@ def create_project_snapshot_from_mirror(
         )
         if clone.returncode:
             raise SnapshotError(clone.stderr.strip() or "Could not clone project mirror")
+
+        fetched = subprocess.run(
+            ["git", "-C", str(project_copy), "fetch", str(mirror_path), "+refs/*:refs/agent-mirror/*"],
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if fetched.returncode:
+            raise SnapshotError(fetched.stderr.strip() or "Could not fetch refs from project mirror")
+        refs = subprocess.run(
+            ["git", "-C", str(project_copy), "for-each-ref", "--format=%(refname) %(objectname)", "refs/agent-mirror/"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        if refs.returncode:
+            raise SnapshotError(refs.stderr.strip() or "Could not inspect fetched project mirror refs")
+        for line in refs.stdout.splitlines():
+            temporary_ref, object_id = line.split()
+            original_ref = "refs/" + temporary_ref.removeprefix("refs/agent-mirror/")
+            restored = subprocess.run(
+                ["git", "-C", str(project_copy), "update-ref", original_ref, object_id],
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            if restored.returncode:
+                raise SnapshotError(restored.stderr.strip() or f"Could not restore project mirror ref {original_ref}")
+            removed = subprocess.run(
+                ["git", "-C", str(project_copy), "update-ref", "-d", temporary_ref],
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            if removed.returncode:
+                raise SnapshotError(removed.stderr.strip() or f"Could not remove temporary project mirror ref {temporary_ref}")
+
         checkout = subprocess.run(
             ["git", "-C", str(project_copy), "checkout", "--detach", base_commit],
             capture_output=True, text=True, check=False, timeout=60,
