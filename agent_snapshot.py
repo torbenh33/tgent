@@ -174,6 +174,31 @@ def create_project_snapshot(
             (copied_admin / "gitdir").write_text(f"{project_copy / '.git'}\n", encoding="utf-8")
             (project_copy / ".git").write_text(f"gitdir: {copied_admin}\n", encoding="utf-8")
 
+        # cp copies initialized submodule working trees as ordinary directories.
+        # Git refuses to clone a submodule into such a non-empty destination.
+        # Remove only copied paths that the source index identifies as gitlinks;
+        # those directories are replaced by the pinned submodule checkouts below.
+        gitlinks = subprocess.run(
+            ["git", "-C", str(project_copy), "ls-files", "--stage", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        if gitlinks.returncode != 0:
+            raise SnapshotError(gitlinks.stderr.decode(errors="replace").strip() or "Could not inspect snapshot gitlinks")
+        for entry in gitlinks.stdout.split(b"\0"):
+            if not entry:
+                continue
+            metadata, raw_path = entry.split(b"\t", 1)
+            mode = metadata.split(b" ", 1)[0]
+            if mode != b"160000":
+                continue
+            submodule_path = project_copy / os.fsdecode(raw_path)
+            if submodule_path.is_symlink() or submodule_path.is_file():
+                submodule_path.unlink()
+            elif submodule_path.is_dir():
+                shutil.rmtree(submodule_path)
+
         # Populate gitlinks in the private checkout. This also initializes nested
         # submodules; their remotes must be available to the snapshot process.
         submodules = subprocess.run(
