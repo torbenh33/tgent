@@ -134,6 +134,7 @@ class _AgentRuntime:
     model_calls: int = 0
     stop_requested: bool = False
     runtime_timer: asyncio.Task[None] | None = None
+    runtime_started_at: float | None = None
 
 
 class AgentController:
@@ -418,6 +419,7 @@ class AgentController:
                 "model_calls": 0,
                 "max_model_calls": min(requested_calls, self.max_model_calls),
                 "max_runtime_seconds": min(requested_runtime, self.max_runtime_seconds),
+                "runtime_used_seconds": 0.0,
                 "socket_path": str(socket_path),
                 "worker_log": str(self.log_root / f"{agent_id}.log"),
                 "parent_agent_id": None,
@@ -486,8 +488,10 @@ class AgentController:
             async with self._lock:
                 self._runtimes[agent_id] = runtime
             runtime.monitor = asyncio.create_task(self._monitor_process(agent_id, process))
+            remaining = max(0.0, float(metadata["max_runtime_seconds"]) - float(metadata.get("runtime_used_seconds", 0)))
+            runtime.runtime_started_at = time.monotonic()
             runtime.runtime_timer = asyncio.create_task(
-                self._enforce_runtime_limit(agent_id, metadata["max_runtime_seconds"])
+                self._enforce_runtime_limit(agent_id, remaining)
             )
             return {"status": "ok", "agent_id": agent_id, "state": "running", "base_commit": snapshot.base_commit}
         except Exception as err:
@@ -718,6 +722,7 @@ class AgentController:
         if runtime is None:
             return
         metadata = self.store.get_metadata(agent_id)
+        self._charge_runtime(agent_id, runtime)
         if runtime.runtime_timer is not None:
             runtime.runtime_timer.cancel()
         if metadata.get("state") not in {"stopped", "failed", "reaped"}:
@@ -730,7 +735,19 @@ class AgentController:
             )
         await runtime.ipc.stop()
 
-    async def _enforce_runtime_limit(self, agent_id: str, seconds: int) -> None:
+    def _charge_runtime(self, agent_id: str, runtime: _AgentRuntime) -> None:
+        """Persist active worker time exactly once at a lifecycle boundary."""
+        started = getattr(runtime, "runtime_started_at", None)
+        if started is None:
+            return
+        elapsed = max(0.0, time.monotonic() - started)
+        runtime.runtime_started_at = None
+        metadata = self.store.get_metadata(agent_id)
+        self.store.update_metadata(agent_id, {
+            "runtime_used_seconds": float(metadata.get("runtime_used_seconds", 0)) + elapsed,
+        })
+
+    async def _enforce_runtime_limit(self, agent_id: str, seconds: float) -> None:
         await asyncio.sleep(seconds)
         runtime = self._runtimes.get(agent_id)
         if runtime is not None and runtime.process.returncode is None:
@@ -1025,6 +1042,7 @@ class AgentController:
                     start_options["_sync_checkout"] = sync_checkout
                 restarted = await self.start_agent(
                     {"schema_version": 1, "history": [*history, *messages], "name": validate.get("name", "Agent"),
+                     "limits": {"max_runtime_seconds": max(1, int(float(validate.get("max_runtime_seconds", getattr(self, "max_runtime_seconds", 43200))) - float(validate.get("runtime_used_seconds", 0))))},
                      "model": model if model is not None else validate.get("model"),
                      "reasoning_effort": reasoning_effort if reasoning_effort is not None else validate.get("reasoning_effort", "none")},
                     **start_options,
@@ -1061,6 +1079,10 @@ class AgentController:
         # strand durable state there after the child has exited. Process exit is
         # authoritative; submitted-head metadata is deliberately untouched.
         runtime.stop_requested = True
+        self._charge_runtime(agent_id, runtime)
+        timer = getattr(runtime, "runtime_timer", None)
+        if timer is not None:
+            timer.cancel()
         self.store.update_metadata(agent_id, {"state": "stopping"})
         failure: BaseException | None = None
         try:
