@@ -283,33 +283,13 @@ def create_project_snapshot_from_mirror(
         if clone.returncode:
             raise SnapshotError(clone.stderr.strip() or "Could not clone project mirror")
 
+        base_ref = f"refs/agent-sync/{base_commit}"
         fetched = subprocess.run(
-            ["git", "-C", str(project_copy), "fetch", str(mirror_path), "+refs/*:refs/agent-mirror/*"],
+            ["git", "-C", str(project_copy), "fetch", str(mirror_path), base_ref],
             capture_output=True, text=True, check=False, timeout=300,
         )
         if fetched.returncode:
-            raise SnapshotError(fetched.stderr.strip() or "Could not fetch refs from project mirror")
-        refs = subprocess.run(
-            ["git", "-C", str(project_copy), "for-each-ref", "--format=%(refname) %(objectname)", "refs/agent-mirror/"],
-            capture_output=True, text=True, check=False, timeout=30,
-        )
-        if refs.returncode:
-            raise SnapshotError(refs.stderr.strip() or "Could not inspect fetched project mirror refs")
-        for line in refs.stdout.splitlines():
-            temporary_ref, object_id = line.split()
-            original_ref = "refs/" + temporary_ref.removeprefix("refs/agent-mirror/")
-            restored = subprocess.run(
-                ["git", "-C", str(project_copy), "update-ref", original_ref, object_id],
-                capture_output=True, text=True, check=False, timeout=30,
-            )
-            if restored.returncode:
-                raise SnapshotError(restored.stderr.strip() or f"Could not restore project mirror ref {original_ref}")
-            removed = subprocess.run(
-                ["git", "-C", str(project_copy), "update-ref", "-d", temporary_ref],
-                capture_output=True, text=True, check=False, timeout=30,
-            )
-            if removed.returncode:
-                raise SnapshotError(removed.stderr.strip() or f"Could not remove temporary project mirror ref {temporary_ref}")
+            raise SnapshotError(fetched.stderr.strip() or f"Could not fetch requested base commit {base_commit}")
 
         checkout = subprocess.run(
             ["git", "-C", str(project_copy), "checkout", "--detach", base_commit],
@@ -336,7 +316,7 @@ def create_project_snapshot_from_mirror(
         # the uploaded checkout must not replace or delete the mirror-derived
         # submodule contents (especially with --delete enabled).
         submodules = subprocess.run(
-            ["git", "-C", str(project_copy), "submodule", "update", "--init", "--recursive"],
+            ["git", "-C", str(project_copy), "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"],
             capture_output=True, text=True, check=False, timeout=300,
         )
         if submodules.returncode:
@@ -354,6 +334,37 @@ def create_project_snapshot_from_mirror(
         )
         if overlay.returncode:
             raise SnapshotError(overlay.stderr.strip() or "Could not overlay uploaded project files")
+
+        # Sync uploaded working-tree files into each initialized submodule.
+        # Discover nested gitlinks from the pinned snapshot checkout and exclude
+        # them at each level, preserving both their metadata and pinned identity.
+        pending = [(project_copy / path, source / path) for path in submodule_paths]
+        while pending:
+            snapshot_module, uploaded_module = pending.pop()
+            if not uploaded_module.is_dir() or uploaded_module.is_symlink():
+                continue
+            nested = subprocess.run(
+                ["git", "-C", str(snapshot_module), "ls-files", "--stage", "-z"],
+                capture_output=True, check=False, timeout=30,
+            )
+            if nested.returncode:
+                raise SnapshotError(nested.stderr.decode(errors="replace").strip() or "Could not inspect nested snapshot gitlinks")
+            nested_paths = []
+            for entry in nested.stdout.split(b"\0"):
+                if not entry:
+                    continue
+                metadata, raw_path = entry.split(b"\t", 1)
+                if metadata.split(b" ", 1)[0] == b"160000":
+                    nested_paths.append(os.fsdecode(raw_path))
+            sync = subprocess.run(
+                ["rsync", "-a", "--checksum", "--exclude", ".git", "--delete",
+                 *(f"--exclude=/{path}/" for path in nested_paths),
+                 str(uploaded_module) + "/", str(snapshot_module) + "/"],
+                capture_output=True, text=True, check=False, timeout=300,
+            )
+            if sync.returncode:
+                raise SnapshotError(sync.stderr.strip() or f"Could not overlay uploaded submodule files: {uploaded_module}")
+            pending.extend((snapshot_module / path, uploaded_module / path) for path in nested_paths)
         verify = subprocess.run(
             ["git", "-C", str(project_copy), "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, check=False, timeout=10,
