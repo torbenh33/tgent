@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_snapshot import SnapshotError, create_project_snapshot, remove_project_snapshot
+from agent_snapshot import SnapshotError, create_project_snapshot, create_project_snapshot_from_mirror, remove_project_snapshot
 
 
 def _git(path: Path, *args: str) -> str:
@@ -80,6 +80,32 @@ def test_snapshot_initializes_submodules(tmp_path: Path) -> None:
     try:
         assert (snapshot.project_root / "nested" / "tracked.txt").read_text(encoding="utf-8") == "base\n"
         assert _git(snapshot.project_root / "nested", "rev-parse", "HEAD") == _git(submodule, "rev-parse", "HEAD")
+    finally:
+        remove_project_snapshot(snapshot)
+
+
+def test_mirror_snapshot_overlays_submodule_working_tree(tmp_path: Path) -> None:
+    module = tmp_path / "module"
+    _init_repo(module)
+    module_bare = tmp_path / "module.git"
+    subprocess.run(["git", "clone", "--bare", str(module), str(module_bare)], check=True, capture_output=True)
+
+    source = tmp_path / "source"
+    _init_repo(source)
+    subprocess.run(["git", "-C", str(source), "-c", "protocol.file.allow=always", "submodule", "add", str(module_bare), "mod"], check=True, capture_output=True)
+    _git(source, "commit", "-am", "add module")
+    base = _git(source, "rev-parse", "HEAD")
+    mirror = tmp_path / "project.git"
+    subprocess.run(["git", "clone", "--bare", str(source), str(mirror)], check=True, capture_output=True)
+    _git(mirror, "update-ref", f"refs/agent-sync/{base}", base)
+    (source / "mod" / "tracked.txt").write_text("uploaded change\\n", encoding="utf-8")
+
+    snapshot = create_project_snapshot_from_mirror(mirror, source, tmp_path / "snapshot-overlay", base)
+    try:
+        assert (snapshot.project_root / "mod" / "tracked.txt").read_text(encoding="utf-8") == "uploaded change\\n"
+        assert _git(snapshot.project_root, "rev-parse", "HEAD") == base
+        assert _git(snapshot.project_root / "mod", "rev-parse", "HEAD") == _git(module, "rev-parse", "HEAD")
+        assert (snapshot.project_root / "mod" / ".git").exists()
     finally:
         remove_project_snapshot(snapshot)
 

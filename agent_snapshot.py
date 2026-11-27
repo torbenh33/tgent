@@ -316,7 +316,7 @@ def create_project_snapshot_from_mirror(
         # the uploaded checkout must not replace or delete the mirror-derived
         # submodule contents (especially with --delete enabled).
         submodules = subprocess.run(
-            ["git", "-C", str(project_copy), "submodule", "update", "--init", "--recursive"],
+            ["git", "-C", str(project_copy), "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"],
             capture_output=True, text=True, check=False, timeout=300,
         )
         if submodules.returncode:
@@ -334,6 +334,37 @@ def create_project_snapshot_from_mirror(
         )
         if overlay.returncode:
             raise SnapshotError(overlay.stderr.strip() or "Could not overlay uploaded project files")
+
+        # Sync uploaded working-tree files into each initialized submodule.
+        # Discover nested gitlinks from the pinned snapshot checkout and exclude
+        # them at each level, preserving both their metadata and pinned identity.
+        pending = [(project_copy / path, source / path) for path in submodule_paths]
+        while pending:
+            snapshot_module, uploaded_module = pending.pop()
+            if not uploaded_module.is_dir() or uploaded_module.is_symlink():
+                continue
+            nested = subprocess.run(
+                ["git", "-C", str(snapshot_module), "ls-files", "--stage", "-z"],
+                capture_output=True, check=False, timeout=30,
+            )
+            if nested.returncode:
+                raise SnapshotError(nested.stderr.decode(errors="replace").strip() or "Could not inspect nested snapshot gitlinks")
+            nested_paths = []
+            for entry in nested.stdout.split(b"\0"):
+                if not entry:
+                    continue
+                metadata, raw_path = entry.split(b"\t", 1)
+                if metadata.split(b" ", 1)[0] == b"160000":
+                    nested_paths.append(os.fsdecode(raw_path))
+            sync = subprocess.run(
+                ["rsync", "-a", "--checksum", "--exclude", ".git", "--delete",
+                 *(f"--exclude=/{path}/" for path in nested_paths),
+                 str(uploaded_module) + "/", str(snapshot_module) + "/"],
+                capture_output=True, text=True, check=False, timeout=300,
+            )
+            if sync.returncode:
+                raise SnapshotError(sync.stderr.strip() or f"Could not overlay uploaded submodule files: {uploaded_module}")
+            pending.extend((snapshot_module / path, uploaded_module / path) for path in nested_paths)
         verify = subprocess.run(
             ["git", "-C", str(project_copy), "rev-parse", "--show-toplevel"],
             capture_output=True, text=True, check=False, timeout=10,
