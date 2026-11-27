@@ -338,6 +338,15 @@ class AgentController:
             if not local_mirror.is_dir():
                 raise AgentControllerError("Managed project mirror is not a directory")
             subprocess.run(["git", "--git-dir", str(local_mirror), "fetch", str(self.project_root), "+refs/*:refs/*"], check=True, capture_output=True)
+            base_result = subprocess.run(
+                ["git", "-C", str(self.project_root), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            )
+            local_base = base_result.stdout.strip()
+            subprocess.run(
+                ["git", "--git-dir", str(local_mirror), "fetch", str(self.project_root),
+                 f"HEAD:refs/agent-sync/{local_base}"], check=True, capture_output=True,
+            )
         # MCP servers are installed entry points in the worker runtime, not project files.
         seeded = set(self.default_tool_modules)
         self._tool_allowlists[agent_id] = seeded
@@ -353,6 +362,10 @@ class AgentController:
             if mirror is not None and _base_commit is not None:
                 snapshot = create_project_snapshot_from_mirror(
                     mirror, selected_project_root, destination, _base_commit,
+                )
+            elif local_mirror is not None:
+                snapshot = create_project_snapshot_from_mirror(
+                    local_mirror, selected_project_root, destination, local_base,
                 )
             else:
                 snapshot = create_project_snapshot(selected_project_root, destination, trusted_mirror=mirror) if mirror else create_project_snapshot(selected_project_root, destination)
