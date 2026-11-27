@@ -48,6 +48,21 @@ MAX_MODEL_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_AGENT_MD_BYTES = 32 * 1024
 _COMMIT_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 
+_MODEL_ROLES = {"assistant", "system", "developer", "user"}
+
+
+def _validate_model_messages(messages: Any, *, context: str, tool_protocol: bool = True) -> None:
+    if not isinstance(messages, list):
+        raise AgentControllerError(f"{context} must be a messages array")
+    allowed = _MODEL_ROLES | ({"tool"} if tool_protocol else set())
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise AgentControllerError(f"{context}[{index}] must be a message object")
+        role = message.get("role")
+        if not isinstance(role, str) or role not in allowed:
+            raise AgentControllerError(f"{context}[{index}] has unsupported role {role!r}; expected assistant, system, developer, user" + (", or tool for tool-call protocol" if tool_protocol else ""))
+
+
 _ALLOWED_STATES = {
     "starting",
     "running",
@@ -239,6 +254,7 @@ class AgentController:
         history = request.get("history", [])
         if not isinstance(history, list) or any(not isinstance(message, dict) for message in history):
             raise AgentControllerError("history must be an array of message objects")
+        _validate_model_messages(history, context="history")
         if task is None and not history:
             raise AgentControllerError("Provide task, history, or both")
         if task is not None:
@@ -338,6 +354,15 @@ class AgentController:
             if not local_mirror.is_dir():
                 raise AgentControllerError("Managed project mirror is not a directory")
             subprocess.run(["git", "--git-dir", str(local_mirror), "fetch", str(self.project_root), "+refs/*:refs/*"], check=True, capture_output=True)
+            base_result = subprocess.run(
+                ["git", "-C", str(self.project_root), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            )
+            local_base = base_result.stdout.strip()
+            subprocess.run(
+                ["git", "--git-dir", str(local_mirror), "fetch", str(self.project_root),
+                 f"HEAD:refs/agent-sync/{local_base}"], check=True, capture_output=True,
+            )
         # MCP servers are installed entry points in the worker runtime, not project files.
         seeded = set(self.default_tool_modules)
         self._tool_allowlists[agent_id] = seeded
@@ -353,6 +378,10 @@ class AgentController:
             if mirror is not None and _base_commit is not None:
                 snapshot = create_project_snapshot_from_mirror(
                     mirror, selected_project_root, destination, _base_commit,
+                )
+            elif local_mirror is not None:
+                snapshot = create_project_snapshot_from_mirror(
+                    local_mirror, selected_project_root, destination, local_base,
                 )
             else:
                 snapshot = create_project_snapshot(selected_project_root, destination, trusted_mirror=mirror) if mirror else create_project_snapshot(selected_project_root, destination)
@@ -555,12 +584,15 @@ class AgentController:
         return {"protocol_version": 1, "agent_id": agent_id}
 
     async def _get_history(self, agent_id: str, _params: dict[str, Any]) -> dict[str, Any]:
-        return {"history": self.store.get_history(agent_id)}
+        history = self.store.get_history(agent_id)
+        _validate_model_messages(history, context="persisted history")
+        return {"history": history}
 
     async def _append_history(self, agent_id: str, params: dict[str, Any]) -> dict[str, Any]:
         messages = params.get("messages")
         if not isinstance(messages, list) or len(messages) > MAX_HISTORY_MESSAGES:
             raise AgentControllerError("messages must be a bounded array")
+        _validate_model_messages(messages, context="history append")
         encoded = json.dumps(messages, ensure_ascii=False).encode("utf-8")
         if len(encoded) > MAX_HISTORY_MESSAGE_BYTES:
             raise AgentControllerError("history append exceeds size limit")
@@ -571,8 +603,7 @@ class AgentController:
         return {"appended": len(messages), "message_count": len(history)}
 
     async def _model_complete(self, agent_id: str, params: dict[str, Any]) -> Any:
-        if not isinstance(params.get("messages"), list):
-            raise AgentControllerError("model.complete requires a messages array")
+        _validate_model_messages(params.get("messages"), context="model.complete messages")
         if "tools" in params and not isinstance(params["tools"], list):
             raise AgentControllerError("tools must be an array")
         if len(json.dumps(params, ensure_ascii=False).encode("utf-8")) > MAX_MODEL_REQUEST_BYTES:
@@ -924,6 +955,7 @@ class AgentController:
             raise AgentControllerError(f"Agent cannot continue from state {validate.get('state')}")
         if not messages or any(not isinstance(message, dict) for message in messages):
             raise AgentControllerError("continue requires one or more message objects")
+        _validate_model_messages(messages, context="continue messages")
         runtime = self._runtimes.get(agent_id)
         if (validate.get("stop_reason") in {"awaiting_review", "awaiting_operator"} and runtime is not None
                 and runtime.process.returncode is None):
