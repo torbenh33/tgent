@@ -1,6 +1,6 @@
 # Virtual Mailing Lists and public-inbox: Design Proposal
 
-**Status:** proposal only; no runtime behavior is changed here. This builds on `docs/internal-agent-mail-workflow.md`, the remote-agent mail-pump plan, and current review-Maildir behavior.
+**Status:** proposal only; no runtime behavior is changed here. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior. The mailing-list expander, ledger, moderation, and public-inbox bridge below do not exist in current runtime code.
 
 ## Summary and recommendation
 
@@ -17,6 +17,8 @@ Recommendation: first implement a small virtual list expander over existing capt
 `mcp_agent.py` imports remote submission mboxes and lifecycle messages into the same review Maildir. Lifecycle events are acknowledged remotely after local insertion, while the current event insertion uses `Maildir.add`; crash/retry safety therefore depends on stable event IDs/Message-IDs and importer-side duplicate checks, not a universal Maildir guarantee. Existing docs propose stable event IDs, batch fetches, and explicit acknowledgement, and explicitly distinguish future intake from review replies. Preserve these boundaries.
 
 ## Concepts and identity
+
+All identity, ledger, and delivery semantics below are design targets, not implementation claims. Current capture deduplicates raw byte-identical messages; patch import uses Message-ID where available; remote lifecycle import has a narrower remote-event acknowledgement path. None provides general list delivery or exactly-once semantics.
 
 - **List:** stable address such as `review@localhost`, `agents@localhost`, or `lifecycle@localhost`, with a policy and subscription set.
 - **Principal/mailbox:** operator, assistant/orchestrator, or worker identity. A principal can own multiple folders, but each delivery target has a distinct Maildir and acknowledgement namespace.
