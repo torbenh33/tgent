@@ -117,11 +117,11 @@ class RemoteAgentAdapter:
             ensured = self._request("ensure_project", project_name=name, source_path=str(project))
             if ensured.get("collision"):
                 warnings.warn(f"Project mirror name collision: {name}", RuntimeWarning)
-            remote = str(self.config.project_root_dir / name)
+            remote = str(self.config.project_root_dir / name / "root")
             destination = f"{self.config.ssh_host}:{shlex.quote(remote)}"
             for path, target, source, pinned in modules:
                 self._request("ensure_module", project_name=name, module_target=target)
-                module_remote = str(self.config.project_root_dir / target)
+                module_remote = str(self.config.project_root_dir / name / target)
                 subprocess.run(["git", "-C", str(source), "push", f"{self.config.ssh_host}:{shlex.quote(module_remote)}", "+refs/*:refs/*", f"{pinned}:refs/agent-sync/{pinned}"], check=True, capture_output=True)
             subprocess.run([*git, "push", destination, "+refs/*:refs/*", f"{base}:refs/agent-sync/{base}"], check=True, capture_output=True)
             if not upload_files:
