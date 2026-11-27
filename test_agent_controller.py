@@ -58,6 +58,19 @@ async def test_status_history_and_stop_resolve_unique_prefix(tmp_path) -> None:
         await controller.stop_agent("ffff")
 
 
+def test_start_rejects_unsupported_history_role() -> None:
+    with pytest.raises(AgentControllerError, match="unsupported role 'operator'"):
+        AgentController._validate_start_request({"schema_version": 1, "history": [{"role": "operator", "content": "x"}]})
+
+
+@pytest.mark.anyio
+async def test_model_complete_rejects_role_before_callback() -> None:
+    controller = AgentController.__new__(AgentController)
+    controller.model_callback = lambda *_args: pytest.fail("model callback must not run")
+    with pytest.raises(AgentControllerError, match="unsupported role 'operator'"):
+        await controller._model_complete("agent", {"messages": [{"role": "operator", "content": "x"}]})
+
+
 def test_start_request_seeds_copilotchat_user_message() -> None:
     history, max_calls, max_runtime = AgentController._validate_start_request(
         {
