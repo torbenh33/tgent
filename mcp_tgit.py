@@ -1,5 +1,4 @@
 import os
-import re
 import subprocess
 from typing import Any
 
@@ -372,35 +371,26 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
                 return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
             return None
 
+        # Validate the pinned tree and recursive mappings before any remote is changed.
+        import remote_agent_adapter
+        base = _git_command(repo, ["rev-parse", "--verify", "HEAD^{commit}"])
+        if base.returncode:
+            return {"status": "error", "message": "Failed to resolve project commit for submodule validation.", "stderr": base.stderr}
+        try:
+            validated_modules = remote_agent_adapter.validate_submodule_layout(repo, base.stdout.strip())
+        except Exception as exc:
+            return {"status": "error", "message": f"Invalid submodule layout: {exc}"}
         configured_error = configure(repo, f"{adapter.config.ssh_host}:{remote_path}")
         if configured_error:
             return configured_error
-        if not os.path.isfile(os.path.join(repo, ".gitmodules")):
-            modules = subprocess.CompletedProcess([], 0, "", "")
-        else:
-            modules = _git_command(repo, ["config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"])
-        if modules.returncode not in (0, 1):
-            return {"status": "error", "message": "Failed to read submodule paths.", "stderr": modules.stderr}
-        for line in modules.stdout.splitlines():
+        for module_path, target_name, _checkout, _pinned in validated_modules:
             _key, module_path = line.split(None, 1)
-            if (not module_path or module_path.startswith("/") or "\\" in module_path
-                    or any(part in {"", ".", ".."} for part in module_path.split("/"))):
-                return {"status": "error", "message": f"Unsafe submodule path: {module_path}"}
             module_repo = os.path.join(repo, module_path)
-            if os.path.islink(module_repo) or not os.path.isdir(module_repo):
-                return {"status": "error", "message": f"Submodule checkout missing or symlinked: {module_path}"}
-            url_key = _key[:-4] + ".url"
-            url = _git_command(repo, ["config", "--file", ".gitmodules", "--get", url_key])
-            if url.returncode or not re.fullmatch(r"\.\./[A-Za-z0-9._-]+", url.stdout.strip()):
-                return {"status": "error", "message": f"Unsupported submodule mirror URL for {module_path}."}
-            target_name = url.stdout.strip()[3:]
-            if target_name in {".", ".."} or os.path.basename(target_name) != target_name:
-                return {"status": "error", "message": f"Unsafe submodule mirror target: {target_name}"}
             module_remote = os.path.join(project_mirror_dir, target_name)
             error = configure(module_repo, f"{adapter.config.ssh_host}:{module_remote}")
             if error:
                 return error
-        return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": f"{adapter.config.ssh_host}:{remote_path}", "submodules_configured": len(modules.stdout.splitlines()) if modules.stdout else 0}
+        return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": f"{adapter.config.ssh_host}:{remote_path}", "submodules_configured": len(validated_modules)}
 
     except Exception as exc:
         return {"status": "error", "message": str(exc)}

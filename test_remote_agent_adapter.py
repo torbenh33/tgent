@@ -22,6 +22,18 @@ class _FakeClient:
         return self.responses.pop(0)
 
 
+@pytest.mark.parametrize("url", ["https://example.invalid/module", "../", "../../module", "../module/extra", "../.", "../..", "../bad name"])
+def test_pinned_tree_rejects_invalid_submodule_urls(tmp_path, url):
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base"], check=True)
+    (project / ".gitmodules").write_text(f'[submodule "module"]\n path = module\n url = {url}\n')
+    base = subprocess.check_output(["git", "-C", str(project), "rev-parse", "HEAD"], text=True).strip()
+    with pytest.raises(RemoteAgentAdapterError, match="Submodule URL|Unsafe submodule|Unsupported .gitmodules"):
+        adapter_module.validate_submodule_layout(project, base)
+
+
 def test_start_prepares_upload_rsyncs_and_requests_start(tmp_path, monkeypatch) -> None:
     project = tmp_path / "project"
     project.mkdir()

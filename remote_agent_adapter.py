@@ -57,6 +57,8 @@ def _read_submodules(project: Path, base: str) -> list[tuple[str, str, Path, str
                 if not re.fullmatch(r"\.\./[A-Za-z0-9._-]+", url):
                     raise RemoteAgentAdapterError(f"Submodule URL must be exactly a safe sibling path: {url}")
                 target = url[3:]
+                if target in {".", ".."}:
+                    raise RemoteAgentAdapterError(f"Unsafe submodule mirror target: {target}")
                 if target in targets:
                     raise RemoteAgentAdapterError(f"Submodule mirror target collision: {target}")
                 targets.add(target)
@@ -90,6 +92,11 @@ def _read_submodules(project: Path, base: str) -> list[tuple[str, str, Path, str
     # A superproject gitlink can only be fetched once its target repository has
     # been populated. Return deepest dependencies first.
     return list(reversed(result))
+
+
+def validate_submodule_layout(project_root: str | Path, base: str) -> list[tuple[str, str, Path, str]]:
+    """Authoritatively validate pinned recursive gitlinks and sibling mirror targets."""
+    return _read_submodules(Path(project_root).resolve(strict=True), base)
 
 
 class RemoteAgentAdapter:
