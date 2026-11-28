@@ -102,6 +102,10 @@ The MCP server uses the directory from which it is launched as its project root.
 
 When `import_pending_remote_agent_patches` imports a newly submitted patch for an agent listed as `halted`, it writes an operator notice to the review Maildir (`TGIT_REVIEW_MAILDIR`, or by default `$XDG_STATE_HOME/tgit-review/incoming`, falling back to `~/.local/state/tgit-review/incoming`). This is a local Maildir notification, not SMTP or a system `sendmail` invocation; operators can read it with Maildir-capable mail clients (for example, configure Mutt to use that path). The notice contains the agent ID/name, state, review series, submitted head and base, and guidance to review before further work. It does not include patch content. Idempotent imports and scans without a patch do not notify. Only `halted` is notified; other states are deliberately excluded. Filesystem/mailbox failures are reported as an import error rather than silently changing agent state.
 
+## Agent retention cleanup
+
+Use the operator CLI to reduce old agent records: `tgit-agent-cleanup --older-than-days 30` prints a dry-run report by default. Add `--apply` to remove eligible records, or `--remote` to invoke cleanup on the configured remote service (remote service storage is cleaned, not local client data). Only stopped/failed agents older than the cutoff are eligible; running, starting, stopping, halted/review states, unresolved operator questions, and submitted patches without an explicit acknowledgement/rejection are retained. Cleanup uses the normal guarded reap path and does not remove shared project mirrors or review artifacts. Inspect the report before applying.
+
 ## Local Mutt review mail
 
 The wrapper installed with `python mcp_tgit_review.py --install-mutt-sendmail PATH` opens the local review Maildir and captures outgoing review mail locally; it does not send mail through SMTP. It also runs Mutt with `copy=no` and `record=""` so outgoing review messages are not saved to the account's sent-mail folder, which may be synced to a mail provider. Re-run the installer to update an existing wrapper after changing these settings.

@@ -250,6 +250,10 @@ class RemoteAgentAdapter:
         """Bulk reap through one remote protocol request."""
         return self._request("reap_agents", agent_ids=agent_ids)
 
+    def cleanup_agents(self, retention_days: int, *, dry_run: bool = True) -> dict[str, object]:
+        """Run retention cleanup on remote service-owned state and snapshots."""
+        return self._request("cleanup_agents", retention_days=retention_days, dry_run=dry_run)
+
     def stop_agents(self) -> dict[str, object]:
         """Stop eligible remote workers in one request."""
         return self._request("stop_agents")

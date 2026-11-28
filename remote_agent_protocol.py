@@ -18,7 +18,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "review_replies", "get_submission", "get_project_repository"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "review_replies", "get_submission", "get_project_repository"})
 
 
 class RemoteProtocolError(ValueError):
@@ -64,6 +64,7 @@ def validate_request(value: object) -> dict[str, object]:
         "stop_agents": common,
         "restart_agents": common | {"agent_ids"},
         "reap_agents": common | {"agent_ids"},
+        "cleanup_agents": common | {"retention_days", "dry_run"},
         "logs": common | {"agent_id", "max_bytes"},
         "reap": common | {"agent_id"},
         "acknowledge_patch_applied": common | {"agent_id"},
@@ -171,6 +172,10 @@ def validate_request(value: object) -> dict[str, object]:
                 or len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) > 100_000
             ):
                 raise RemoteProtocolError("continue messages must be a non-empty bounded array of objects")
+    if operation == "cleanup_agents":
+        _bounded_int(value.get("retention_days"), "retention_days", 0, 36500)
+        if not isinstance(value.get("dry_run"), bool):
+            raise RemoteProtocolError("dry_run must be a boolean")
     if operation in {"reap_agents", "restart_agents"}:
         ids = value.get("agent_ids")
         if not isinstance(ids, list) or not ids or len(ids) > 500 or any(not isinstance(i, str) for i in ids):

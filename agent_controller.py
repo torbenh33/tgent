@@ -877,6 +877,41 @@ class AgentController:
             rejection["reason"] = reason
         return self.store.update_metadata(agent_id, {"patch_rejection": rejection})
 
+    async def cleanup_agents(self, retention_days: int, *, dry_run: bool = True, now: float | None = None) -> dict[str, Any]:
+        """Report or reap eligible agents older than a retention window."""
+        if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 0:
+            raise AgentControllerError("retention_days must be a non-negative integer")
+        if not isinstance(dry_run, bool):
+            raise AgentControllerError("dry_run must be a boolean")
+        cutoff = (time.time() if now is None else now) - retention_days * 86400
+        agents = await self.list_agents()
+        eligible: list[str] = []
+        results = []
+        for metadata in agents:
+            agent_id = metadata.get("agent_id")
+            created_at = metadata.get("created_at")
+            if not isinstance(agent_id, str) or isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+                continue
+            if created_at > cutoff:
+                continue
+            state = metadata.get("state")
+            submitted_head = metadata.get("submitted_head")
+            acknowledged = submitted_head and ((metadata.get("patch_applied_acknowledgement") or {}).get("submitted_head") == submitted_head or (metadata.get("patch_rejection") or {}).get("submitted_head") == submitted_head)
+            if state not in {"stopped", "failed"}:
+                results.append({"agent_id": agent_id, "status": "excluded", "reason": "state_not_stopped_or_failed", "state": state})
+            elif metadata.get("operator_question"):
+                results.append({"agent_id": agent_id, "status": "excluded", "reason": "unresolved_operator_question"})
+            elif submitted_head and not acknowledged:
+                results.append({"agent_id": agent_id, "status": "excluded", "reason": "submitted_patch_requires_operator_review", "submitted_head": submitted_head})
+            else:
+                eligible.append(agent_id)
+                results.append({"agent_id": agent_id, "status": "eligible" if dry_run else "pending"})
+        if not dry_run and eligible:
+            reaped = await self.reap_agents(eligible)
+            by_id = {item.get("agent_id"): item for item in reaped["results"]}
+            results = [by_id.get(item.get("agent_id"), item) if item.get("status") == "pending" else item for item in results]
+        return {"retention_days": retention_days, "cutoff": cutoff, "dry_run": dry_run, "results": results}
+
     async def reap_agents(self, agent_ids: list[str]) -> dict[str, Any]:
         """Safely bulk-reap stopped/failed agents without submitted patches."""
         agent_ids = [self.resolve_agent_id(item) for item in agent_ids] if isinstance(agent_ids, list) else agent_ids

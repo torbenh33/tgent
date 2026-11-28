@@ -616,6 +616,32 @@ async def test_bulk_reap_preserves_submitted_patch_and_excludes_ineligible(tmp_p
     assert [item["status"] for item in result["results"]] == ["reaped", "excluded", "excluded"]
     assert result["results"][1]["submitted_head"] == "a" * 40
 
+@pytest.mark.anyio
+async def test_cleanup_dry_run_and_guards_age_operator_question_and_submissions() -> None:
+    class Store:
+        def get_metadata(self, agent_id):
+            return {"agent_id": agent_id}
+    controller = AgentController.__new__(AgentController)
+    controller.store = Store()
+    entries = [
+        {"agent_id": "old", "state": "stopped", "created_at": 10},
+        {"agent_id": "running", "state": "running", "created_at": 10},
+        {"agent_id": "question", "state": "stopped", "created_at": 10, "operator_question": "help?"},
+        {"agent_id": "patch", "state": "stopped", "created_at": 10, "submitted_head": "abc"},
+        {"agent_id": "new", "state": "stopped", "created_at": 9999},
+    ]
+    async def agents(): return entries
+    controller.list_agents = agents
+    async def reap(ids):
+        return {"results": [{"agent_id": item, "status": "reaped"} for item in ids]}
+    controller.reap_agents = reap
+    result = await controller.cleanup_agents(1, dry_run=False, now=86410)
+    assert [item["agent_id"] for item in result["results"] if item["status"] == "reaped"] == ["old"]
+    reasons = {item["agent_id"]: item.get("reason") for item in result["results"]}
+    assert reasons["running"] == "state_not_stopped_or_failed"
+    assert reasons["question"] == "unresolved_operator_question"
+    assert reasons["patch"] == "submitted_patch_requires_operator_review"
+
 def test_start_request_rejects_non_message_history_entries() -> None:
     with pytest.raises(AgentControllerError, match="message objects"):
         AgentController._validate_start_request(

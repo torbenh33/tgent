@@ -141,6 +141,7 @@ class RemoteAgentService:
                 "logs": self._logs,
                 "reap": self._reap,
                 "reap_agents": self._reap_agents,
+                "cleanup_agents": self._cleanup_agents,
                 "acknowledge_patch_applied": self._acknowledge_patch_applied,
                 "nack_patch": self._nack_patch,
                 "submit_patch": self._submit_patch_protocol,
@@ -481,6 +482,9 @@ class RemoteAgentService:
 
     async def _reap_agents(self, request):
         return await self.controller.reap_agents(request["agent_ids"])
+
+    async def _cleanup_agents(self, request):
+        return await self.controller.cleanup_agents(request["retention_days"], dry_run=request["dry_run"])
 
     async def _get_project_repository(self, request):
         source = request["source_path"]
