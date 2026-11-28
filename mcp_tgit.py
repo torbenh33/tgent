@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from typing import Any
 
@@ -341,43 +342,66 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
     try:
         project_path = os.path.realpath(repo)
         remote_path = adapter.get_project_repository(project_path)
-        expected_url = f"{adapter.config.ssh_host}:{remote_path}"
-        if not remote_path.startswith("/"):
-            return {"status": "error", "message": "Remote project repository path is not absolute."}
+        if not remote_path.startswith("/") or os.path.basename(remote_path) != "root":
+            return {"status": "error", "message": "Remote project repository path is not an absolute root-layout path."}
+        project_mirror_dir = os.path.dirname(remote_path)
         expected_refspec = "+refs/agent-submissions/*:refs/remotes/tgit-submissions/agent-submissions/*"
-        existing = _git_command(repo, ["remote", "get-url", SUBMISSION_REMOTE_NAME])
-        if existing.returncode != 0:
-            remotes = _git_command(repo, ["remote"])
-            if remotes.returncode != 0:
-                return {"status": "error", "message": "Failed to inspect Git remotes.", "stderr": remotes.stderr}
-            if SUBMISSION_REMOTE_NAME in remotes.stdout.split():
-                return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} exists but its URL could not be read; refusing to overwrite it.", "stderr": existing.stderr}
-        if existing.returncode == 0:
-            current_url = existing.stdout.strip()
-            refspecs = _git_command(repo, ["config", "--get-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch"])
-            current_refspecs = refspecs.stdout.splitlines() if refspecs.returncode == 0 else []
-            known_bad_url = remote_path
-            known_bad = current_url == known_bad_url and current_refspecs in ([], ["+refs/heads/*:refs/remotes/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/remotes/tgit-submissions/agent-submissions/*"])
-            if current_url != expected_url and not known_bad:
-                return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} already points to a different repository; refusing to overwrite it.", "existing_url": current_url, "expected_url": expected_url}
-            if current_refspecs and current_refspecs not in ([expected_refspec], ["+refs/heads/*:refs/remotes/tgit-submissions/*"], ["+refs/agent-submissions/*:refs/tgit-submissions/*"]):
-                return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} has conflicting fetch refspecs; refusing to overwrite them.", "refspecs": current_refspecs}
-            if known_bad:
-                repaired = _git_command(repo, ["remote", "set-url", SUBMISSION_REMOTE_NAME, expected_url])
-                if repaired.returncode:
-                    return {"status": "error", "message": "Failed to repair submission remote URL.", "stderr": repaired.stderr}
-            configured = _git_command(repo, ["config", "--replace-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
+
+        def configure(target_repo: str, expected_url: str) -> dict[str, Any] | None:
+            existing = _git_command(target_repo, ["remote", "get-url", SUBMISSION_REMOTE_NAME])
+            if existing.returncode != 0:
+                remotes = _git_command(target_repo, ["remote"])
+                if remotes.returncode != 0:
+                    return {"status": "error", "message": "Failed to inspect Git remotes.", "stderr": remotes.stderr}
+                if SUBMISSION_REMOTE_NAME in remotes.stdout.split():
+                    return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} exists but its URL could not be read; refusing to overwrite it.", "stderr": existing.stderr}
+                added = _git_command(target_repo, ["remote", "add", SUBMISSION_REMOTE_NAME, expected_url])
+                if added.returncode:
+                    return {"status": "error", "message": "Failed to configure submission remote.", "stderr": added.stderr}
+                current_url, current_refspecs = expected_url, []
+            else:
+                current_url = existing.stdout.strip()
+                refspecs = _git_command(target_repo, ["config", "--get-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch"])
+                current_refspecs = refspecs.stdout.splitlines() if refspecs.returncode == 0 else []
+                if current_url != expected_url:
+                    return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} already points to a different repository; refusing to overwrite it.", "existing_url": current_url, "expected_url": expected_url}
+                if current_refspecs and current_refspecs != [expected_refspec]:
+                    return {"status": "error", "message": f"Remote {SUBMISSION_REMOTE_NAME!r} has conflicting fetch refspecs; refusing to overwrite them.", "refspecs": current_refspecs}
+            configured = _git_command(target_repo, ["config", "--replace-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
             if configured.returncode:
                 return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
-            return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": current_url == expected_url and current_refspecs == [expected_refspec]}
-        added = _git_command(repo, ["remote", "add", SUBMISSION_REMOTE_NAME, expected_url])
-        if added.returncode:
-            return {"status": "error", "message": "Failed to configure submission remote.", "stderr": added.stderr}
-        configured = _git_command(repo, ["config", "--replace-all", f"remote.{SUBMISSION_REMOTE_NAME}.fetch", expected_refspec])
-        if configured.returncode:
-            _git_command(repo, ["remote", "remove", SUBMISSION_REMOTE_NAME])
-            return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
-        return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": expected_url, "already_configured": False}
+            return None
+
+        configured_error = configure(repo, f"{adapter.config.ssh_host}:{remote_path}")
+        if configured_error:
+            return configured_error
+        if not os.path.isfile(os.path.join(repo, ".gitmodules")):
+            modules = subprocess.CompletedProcess([], 0, "", "")
+        else:
+            modules = _git_command(repo, ["config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"])
+        if modules.returncode not in (0, 1):
+            return {"status": "error", "message": "Failed to read submodule paths.", "stderr": modules.stderr}
+        for line in modules.stdout.splitlines():
+            _key, module_path = line.split(None, 1)
+            if (not module_path or module_path.startswith("/") or "\\" in module_path
+                    or any(part in {"", ".", ".."} for part in module_path.split("/"))):
+                return {"status": "error", "message": f"Unsafe submodule path: {module_path}"}
+            module_repo = os.path.join(repo, module_path)
+            if os.path.islink(module_repo) or not os.path.isdir(module_repo):
+                return {"status": "error", "message": f"Submodule checkout missing or symlinked: {module_path}"}
+            url_key = _key[:-4] + ".url"
+            url = _git_command(repo, ["config", "--file", ".gitmodules", "--get", url_key])
+            if url.returncode or not re.fullmatch(r"\.\./[A-Za-z0-9._-]+", url.stdout.strip()):
+                return {"status": "error", "message": f"Unsupported submodule mirror URL for {module_path}."}
+            target_name = url.stdout.strip()[3:]
+            if target_name in {".", ".."} or os.path.basename(target_name) != target_name:
+                return {"status": "error", "message": f"Unsafe submodule mirror target: {target_name}"}
+            module_remote = os.path.join(project_mirror_dir, target_name)
+            error = configure(module_repo, f"{adapter.config.ssh_host}:{module_remote}")
+            if error:
+                return error
+        return {"status": "ok", "repo_path": repo, "remote": SUBMISSION_REMOTE_NAME, "url": f"{adapter.config.ssh_host}:{remote_path}", "submodules_configured": len(modules.stdout.splitlines()) if modules.stdout else 0}
+
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
