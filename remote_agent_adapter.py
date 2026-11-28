@@ -87,7 +87,9 @@ def _read_submodules(project: Path, base: str) -> list[tuple[str, str, Path, str
             walk(source, sha, prefix + path + "/", depth + 1)
 
     walk(project, base, "", 0)
-    return result
+    # A superproject gitlink can only be fetched once its target repository has
+    # been populated. Return deepest dependencies first.
+    return list(reversed(result))
 
 
 class RemoteAgentAdapter:
@@ -109,6 +111,17 @@ class RemoteAgentAdapter:
             tree = subprocess.run([*git, "ls-tree", "-r", "-z", base], capture_output=True, check=True).stdout
             index = subprocess.run([*git, "ls-files", "--stage", "-z"], capture_output=True, check=True).stdout
             modules = _read_submodules(project, base)
+            # Continuation is based on the recorded snapshot, but refs and staged
+            # gitlinks may have advanced locally. Publish those dependencies too.
+            if upload_files is False and modules:
+                head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True, check=True).stdout.strip()
+                known = {(path, target, str(source), pinned) for path, target, source, pinned in modules}
+                for entry in _read_submodules(project, head):
+                    identity = (entry[0], entry[1], str(entry[2]), entry[3])
+                    if identity not in known:
+                        modules.append(entry)
+                        known.add(identity)
+                modules.sort(key=lambda item: item[0].count("/"), reverse=True)
             if any(entry.startswith(b"160000 ") for entry in index.split(b"\0") if entry) and not modules:
                 raise RemoteAgentAdapterError("Index contains an unmapped submodule gitlink")
             name = _project_name(project)

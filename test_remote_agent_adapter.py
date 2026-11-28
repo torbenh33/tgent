@@ -65,6 +65,40 @@ def test_continuation_publishes_refs_without_upload(tmp_path, monkeypatch):
     assert not any(m["operation"] in {"prepare_upload", "finalize_upload"} for m in client.messages)
 
 
+@pytest.mark.parametrize("operation", ["start", "continue"])
+def test_module_pushes_precede_root_and_use_colocated_mirrors(tmp_path, monkeypatch, operation):
+    project = tmp_path / "project"
+    project.mkdir()
+    base = "c" * 40
+    inner = tmp_path / "inner"
+    outer = tmp_path / "outer"
+    inner.mkdir()
+    outer.mkdir()
+    # _read_submodules returns deepest dependencies before their parent.
+    modules = [("vendor/outer/inner", "inner", inner, "d" * 40),
+               ("vendor/outer", "outer", outer, "e" * 40)]
+    monkeypatch.setattr(adapter_module, "_read_submodules", lambda *args: modules)
+    pushes = []
+    def run(argv, **kwargs):
+        if "push" in argv:
+            pushes.append(tuple(argv))
+        output = base + "\n" if "rev-parse" in argv else b"" if "ls-tree" in argv or "ls-files" in argv else None
+        return subprocess.CompletedProcess(argv, 0, output)
+    monkeypatch.setattr(adapter_module.subprocess, "run", run)
+    responses = [{"ok": True, "result": {"base_commit": base, "project_name": str(project).replace("/", "_")}}]
+    client = _FakeClient(([{ "ok": True, "result": {"base_commit": base, "project_name": str(project).replace("/", "_")} }] + [{"ok": True, "result": {}}] * 10) if operation == "continue" else [{"ok": True, "result": {}}] * 10)
+    adapter = RemoteAgentAdapter(RemoteAgentConfig("beep", "/srv/tgent"), client=client)
+    if operation == "start":
+        adapter.start(project, {"task": "work"})
+    else:
+        adapter.continue_agent("agent-1", [], project_root=project)
+    assert [call[4] for call in pushes] == [
+        "beep:/srv/tgent/projects/" + str(project).replace("/", "_") + "/inner",
+        "beep:/srv/tgent/projects/" + str(project).replace("/", "_") + "/outer",
+        "beep:/srv/tgent/projects/" + str(project).replace("/", "_") + "/root",
+    ]
+
+
 def test_live_review_continuation_does_not_replace_agent_worktree():
     client = _FakeClient([{"ok": True, "result": {"state": "awaiting_review"}}, {"ok": True, "result": {"state": "review_received"}}])
     adapter = RemoteAgentAdapter(RemoteAgentConfig("beep", "/srv/tgent"), client=client)
