@@ -347,7 +347,13 @@ class AgentController:
             if mirrors_root.is_symlink() or not mirrors_root.is_dir():
                 raise AgentControllerError("Managed project mirror root must not be a symlink")
             key = hashlib.sha256(str(self.project_root.resolve()).encode("utf-8")).hexdigest()[:16]
-            local_mirror = mirrors_root / key
+            # Match the remote mirror layout (project-name/root), which is
+            # also the publication callback's managed-mirror contract.
+            local_project_dir = mirrors_root / key
+            local_project_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if local_project_dir.is_symlink() or not local_project_dir.is_dir():
+                raise AgentControllerError("Managed project mirror directory must not be a symlink")
+            local_mirror = local_project_dir / "root"
             if local_mirror.is_symlink():
                 raise AgentControllerError("Managed project mirror must not be a symlink")
             if not local_mirror.exists():
