@@ -102,6 +102,9 @@ def test_mirror_snapshot_overlays_submodule_working_tree(tmp_path: Path) -> None
 
     snapshot = create_project_snapshot_from_mirror(mirror, source, tmp_path / "snapshot-overlay", base)
     try:
+        alternates = snapshot.project_root / ".git" / "objects" / "info" / "alternates"
+        assert alternates.read_text(encoding="utf-8").strip() == str(mirror / "objects")
+        assert _git(snapshot.project_root, "config", "--get", "remote.origin.url") == str(mirror)
         assert (snapshot.project_root / "mod" / "tracked.txt").read_text(encoding="utf-8") == "uploaded change\\n"
         assert _git(snapshot.project_root, "rev-parse", "HEAD") == base
         assert _git(snapshot.project_root / "mod", "rev-parse", "HEAD") == _git(module, "rev-parse", "HEAD")

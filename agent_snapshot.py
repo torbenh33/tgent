@@ -277,7 +277,7 @@ def create_project_snapshot_from_mirror(
         destination.mkdir(parents=True, mode=0o700)
         project_copy = destination / "project"
         clone = subprocess.run(
-            ["git", "clone", "--no-checkout", "--no-hardlinks", str(mirror_path), str(project_copy)],
+            ["git", "clone", "--no-checkout", "--no-hardlinks", str(mirror_path), "--reference", str(mirror_path), str(project_copy)],
             capture_output=True, text=True, check=False, timeout=300,
         )
         if clone.returncode:
@@ -297,6 +297,14 @@ def create_project_snapshot_from_mirror(
         )
         if checkout.returncode:
             raise SnapshotError(checkout.stderr.strip() or f"Could not check out base commit {base_commit}")
+
+        all_refs = subprocess.run(
+            ["git", "-C", str(project_copy), "fetch", str(mirror_path), "+refs/*:refs/*"],
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if all_refs.returncode:
+            raise SnapshotError(all_refs.stderr.strip() or "Could not fetch project mirror refs")
+
         gitlinks = subprocess.run(
             ["git", "-C", str(project_copy), "ls-files", "--stage", "-z"],
             capture_output=True, check=False, timeout=30,
