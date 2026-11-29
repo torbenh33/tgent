@@ -897,7 +897,7 @@ class AgentController:
             state = metadata.get("state")
             submitted_head = metadata.get("submitted_head")
             acknowledged = submitted_head and ((metadata.get("patch_applied_acknowledgement") or {}).get("submitted_head") == submitted_head or (metadata.get("patch_rejection") or {}).get("submitted_head") == submitted_head)
-            if state not in {"stopped", "failed"}:
+            if state not in {"stopped", "failed", "halted", "awaiting_review", "review_received"}:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": "state_not_stopped_or_failed", "state": state})
             elif (metadata.get("operator_question") or state == "halted" or metadata.get("stop_reason") == "awaiting_command") and not include_unresolved_questions:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": "unresolved_operator_question"})

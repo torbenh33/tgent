@@ -632,7 +632,7 @@ async def test_cleanup_dry_run_and_guards_age_operator_question_and_submissions(
     ]
     async def agents(): return entries
     controller.list_agents = agents
-    async def reap(ids):
+    async def reap(ids, **kwargs):
         return {"results": [{"agent_id": item, "status": "reaped"} for item in ids]}
     controller.reap_agents = reap
     result = await controller.cleanup_agents(1, dry_run=False, now=86410)
