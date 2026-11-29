@@ -143,7 +143,7 @@ def validate_request(value: object) -> dict[str, object]:
             raise RemoteProtocolError("repo_path must be bounded text")
         if not isinstance(value.get("unacknowledged_only"), bool):
             raise RemoteProtocolError("unacknowledged_only must be boolean")
-    elif operation not in {"list_agents", "stop_agents", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "get_submission"}:
+    elif operation not in {"list_agents", "stop_agents", "cleanup_agents", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "get_submission"}:
         _validate_id(value.get("agent_id"), "agent_id")
         if operation == "nack_patch" and (value["reason"] is not None and (not isinstance(value["reason"], str) or len(value["reason"]) > 4000)):
             raise RemoteProtocolError("reason must be null or a string of at most 4000 characters")

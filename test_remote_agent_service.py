@@ -39,6 +39,27 @@ def test_selects_latest_complete_runtime_manifest(tmp_path: Path) -> None:
     assert selected.version == "runtime-20260201"
 
 
+def test_cleanup_agents_dispatches_global_request_to_controller():
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    class Controller:
+        async def cleanup_agents(self, retention_days, **options):
+            return {"retention_days": retention_days, **options}
+    service.controller = Controller()
+    request = {
+        "schema_version": 1,
+        "operation": "cleanup_agents",
+        "request_id": "req-1",
+        "retention_days": 30,
+        "dry_run": True,
+        "include_unresolved_questions": False,
+        "include_unacknowledged_submissions": False,
+    }
+    result = asyncio.run(service._cleanup_agents(request))
+    assert result == {"retention_days": 30, "dry_run": True,
+                      "include_unresolved_questions": False,
+                      "include_unacknowledged_submissions": False}
+
+
 def test_dispatch_uses_registered_handler_and_returns_protocol_envelope() -> None:
     service = RemoteAgentService.__new__(RemoteAgentService)
     service.handlers = {"status": lambda request: {"agent_id": request["agent_id"], "state": "running"}}

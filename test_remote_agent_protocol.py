@@ -31,6 +31,23 @@ def test_checked_in_schemas_are_parseable_and_validate_current_fixtures() -> Non
     jsonschema.validate({"schema_version": 1, "request_id": "req-1", "operation": "status", "agent_id": "agent-1"}, schemas[1])
 
 
+def test_cleanup_agents_is_global_validated_operation():
+    request = {
+        "schema_version": 1,
+        "operation": "cleanup_agents",
+        "request_id": "req-1",
+        "retention_days": 30,
+        "dry_run": True,
+        "include_unresolved_questions": False,
+        "include_unacknowledged_submissions": False,
+    }
+    assert validate_request(request) == request
+    with pytest.raises(RemoteProtocolError, match="Invalid fields"):
+        validate_request({**request, "agent_id": "agent-1"})
+    with pytest.raises(RemoteProtocolError, match="retention_days"):
+        validate_request({**request, "retention_days": -1})
+
+
 def test_project_repository_lookup_request_validation():
     request = {"schema_version": 1, "operation": "get_project_repository", "request_id": "req-1", "source_path": "/work/project"}
     assert validate_request(request) == request
