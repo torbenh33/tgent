@@ -64,7 +64,7 @@ def validate_request(value: object) -> dict[str, object]:
         "stop_agents": common,
         "restart_agents": common | {"agent_ids"},
         "reap_agents": common | {"agent_ids"},
-        "cleanup_agents": common | {"retention_days", "dry_run"},
+        "cleanup_agents": common | {"retention_days", "dry_run", "include_unresolved_questions", "include_unacknowledged_submissions"},
         "logs": common | {"agent_id", "max_bytes"},
         "reap": common | {"agent_id"},
         "acknowledge_patch_applied": common | {"agent_id"},
@@ -176,6 +176,8 @@ def validate_request(value: object) -> dict[str, object]:
         _bounded_int(value.get("retention_days"), "retention_days", 0, 36500)
         if not isinstance(value.get("dry_run"), bool):
             raise RemoteProtocolError("dry_run must be a boolean")
+        if any(not isinstance(value.get(flag), bool) for flag in ("include_unresolved_questions", "include_unacknowledged_submissions")):
+            raise RemoteProtocolError("cleanup opt-ins must be booleans")
     if operation in {"reap_agents", "restart_agents"}:
         ids = value.get("agent_ids")
         if not isinstance(ids, list) or not ids or len(ids) > 500 or any(not isinstance(i, str) for i in ids):

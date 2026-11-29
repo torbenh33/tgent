@@ -484,7 +484,7 @@ class RemoteAgentService:
         return await self.controller.reap_agents(request["agent_ids"])
 
     async def _cleanup_agents(self, request):
-        return await self.controller.cleanup_agents(request["retention_days"], dry_run=request["dry_run"])
+        return await self.controller.cleanup_agents(request["retention_days"], dry_run=request["dry_run"], include_unresolved_questions=request["include_unresolved_questions"], include_unacknowledged_submissions=request["include_unacknowledged_submissions"])
 
     async def _get_project_repository(self, request):
         source = request["source_path"]

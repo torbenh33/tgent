@@ -877,7 +877,7 @@ class AgentController:
             rejection["reason"] = reason
         return self.store.update_metadata(agent_id, {"patch_rejection": rejection})
 
-    async def cleanup_agents(self, retention_days: int, *, dry_run: bool = True, now: float | None = None) -> dict[str, Any]:
+    async def cleanup_agents(self, retention_days: int, *, dry_run: bool = True, include_unresolved_questions: bool = False, include_unacknowledged_submissions: bool = False, now: float | None = None) -> dict[str, Any]:
         """Report or reap eligible agents older than a retention window."""
         if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 0:
             raise AgentControllerError("retention_days must be a non-negative integer")
@@ -899,21 +899,21 @@ class AgentController:
             acknowledged = submitted_head and ((metadata.get("patch_applied_acknowledgement") or {}).get("submitted_head") == submitted_head or (metadata.get("patch_rejection") or {}).get("submitted_head") == submitted_head)
             if state not in {"stopped", "failed"}:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": "state_not_stopped_or_failed", "state": state})
-            elif metadata.get("operator_question"):
+            elif (metadata.get("operator_question") or state == "halted" or metadata.get("stop_reason") == "awaiting_command") and not include_unresolved_questions:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": "unresolved_operator_question"})
-            elif submitted_head and not acknowledged:
+            elif ((submitted_head and not acknowledged) or state in {"awaiting_review", "review_received"}) and not include_unacknowledged_submissions:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": "submitted_patch_requires_operator_review", "submitted_head": submitted_head})
             else:
                 eligible.append(agent_id)
                 results.append({"agent_id": agent_id, "status": "eligible" if dry_run else "pending"})
         if not dry_run and eligible:
-            reaped = await self.reap_agents(eligible)
+            reaped = await self.reap_agents(eligible, include_unresolved_questions=include_unresolved_questions, include_unacknowledged_submissions=include_unacknowledged_submissions)
             by_id = {item.get("agent_id"): item for item in reaped["results"]}
             results = [by_id.get(item.get("agent_id"), item) if item.get("status") == "pending" else item for item in results]
         return {"retention_days": retention_days, "cutoff": cutoff, "dry_run": dry_run, "results": results}
 
-    async def reap_agents(self, agent_ids: list[str]) -> dict[str, Any]:
-        """Safely bulk-reap stopped/failed agents without submitted patches."""
+    async def reap_agents(self, agent_ids: list[str], *, include_unresolved_questions: bool = False, include_unacknowledged_submissions: bool = False) -> dict[str, Any]:
+        """Safely bulk-reap stopped/failed agents with explicit data-loss opt-ins."""
         agent_ids = [self.resolve_agent_id(item) for item in agent_ids] if isinstance(agent_ids, list) else agent_ids
         if not isinstance(agent_ids, list) or not agent_ids or any(not isinstance(item, str) for item in agent_ids):
             raise AgentControllerError("agent_ids must be a non-empty list of agent IDs")
@@ -931,12 +931,19 @@ class AgentController:
                     (metadata.get("patch_applied_acknowledgement") or {}).get("submitted_head") == submitted_head
                     or (metadata.get("patch_rejection") or {}).get("submitted_head") == submitted_head
                 )
-                if (submitted_head and not patch_decision_matches) or metadata.get("state") == "awaiting_review":
+                unresolved = metadata.get("state") == "halted" or metadata.get("stop_reason") == "awaiting_command" or bool(metadata.get("operator_question"))
+                submission = (submitted_head and not patch_decision_matches) or metadata.get("state") in {"awaiting_review", "review_received"}
+                if unresolved and not include_unresolved_questions:
+                    results.append({"agent_id": agent_id, "status": "excluded", "reason": "unresolved_operator_question"})
+                elif submission and not include_unacknowledged_submissions:
                     results.append({"agent_id": agent_id, "status": "excluded", "reason": "submitted_patch_requires_operator_review", "submitted_head": submitted_head})
                 elif metadata.get("state") not in {"stopped", "failed"}:
                     results.append({"agent_id": agent_id, "status": "excluded", "reason": "state_not_stopped_or_failed", "state": metadata.get("state")})
                 else:
-                    results.append({**(await self._reap_agent(agent_id)), "status": "reaped"})
+                    reaped = await self._reap_agent(agent_id)
+                    if unresolved or submission:
+                        reaped["warning"] = "Forced cleanup may lose agent history, unanswered questions, or submitted-work context; review artifacts and shared mirrors are retained."
+                    results.append({**reaped, "status": "reaped"})
             except (AgentStoreError, AgentControllerError, OSError) as err:
                 results.append({"agent_id": agent_id, "status": "excluded", "reason": str(err)})
         return {"results": results}
