@@ -8,13 +8,9 @@ This documents current local review-mail behavior from source; it does not speci
 
 Default state is `$XDG_STATE_HOME/tgit-review` or `~/.local/state/tgit-review`; `TGIT_REVIEW_STATE_DIR` overrides it and `TGIT_REVIEW_MAILDIR` overrides incoming Maildir. `_state_dirs` makes `cur/new/tmp` mode 0700. Capture stores SHA-256(raw) as filename under `new/`, stages under `tmp/`, then atomically renames. Existing same digest in `new/` or prefixed `cur/` is skipped. This deduplicates exact bytes, not Message-ID. Different encodings/headers or a duplicate ID are stored separately. There is a check/rename race between concurrent submitters; `os.replace` permits replacement at the same digest. File write/fsync failures become status 1; directory fsync, size limit, message validation and locking are absent.
 
-## Parsing, correlation, polling and acknowledgement
+## Patch import and retired review tools
 
-Review queries scan legacy flat `*.eml`, plus all files in `new/` and `cur/`; unreadable/parse failures are skipped. Email parsing extracts first non-attachment `text/plain` body. `_headers` selects bracketed IDs in `In-Reply-To` and `References`. A captured message correlates to a review only if one of those IDs matches a patch Message-ID listed in a series manifest. It does not route by recipient, sender, subject or agent ID. Known outgoing patch messages are excluded; everything else is listed as a reply or unmatched, including unrelated mail. Review identity is Message-ID or `sha256:<raw>` when absent; duplicates are not collapsed.
-
-Series manifests under `series/` hold repo/revision/patch IDs and `acknowledged_review_ids`. `get_reviews`, `get_review_replies`, `list_review_series`, and `get_unmatched_reviews` are views. `acknowledge_reviews(series_id, review_ids)` validates membership in that series and persists IDs; it does not change Maildir flags, move/delete mail, or mean comments fixed. Unmatched mail has no acknowledgement API here. Maildir `new/`/`cur/` is scanned alike; Seen flags are not used.
-
-`wait_for_mail` is a separate poller. At entry it hashes existing new+cur bytes, then polls each second for unseen bytes addressed in To/Cc to `TGIT_REVIEW_REPLY_TO` (default `agent <agent@localhost>`). Existing mail will not satisfy it, including a move from new to cur. Address comparison is case-insensitive. Bcc/envelope/Delivered-To and sender are not checked. It returns selected headers/body/path without acknowledging. Negative timeout errors; timeout returns `status: timeout`. There is no durable cursor and concurrent waiters may return the same message.
+Remote submission imports retain minimal series/revision manifests for provenance and idempotency, and insert imported patch messages into the Maildir while deduplicating by Message-ID. Local patch-series export, review-reply queries/correlation, unmatched-review reporting, review acknowledgement, and the review server's `wait_for_mail` tool are no longer implemented. `capture_mail` and the Mutt wrapper remain. The separate `mcp_mua` server continues to provide Maildir read/acknowledgement behavior.
 
 ## Remote fetch, event acknowledgement and failures
 
@@ -46,4 +42,4 @@ Migration: (1) preserve capture and existing review API while documenting their 
 - MTA choice depends on future multi-user, queue durability or envelope-routing needs; external delivery is not considered.
 - Public-inbox suitability depends on archive/search/replication requirements not established in code.
 
-Sources: `mcp_tgit_review.py` (`ReviewPaths`, `_state_dirs`, `_reviews`, `wait_for_mail`, `acknowledge_reviews`, `capture_mail`, `_install_mutt_sendmail`); `mcp_agent.py` (`_fetch_pending_agent_mail`); `remote_agent_service.py` (`_acknowledge_event_mail`, `_generate_review_patch`, `_fetch_pending_agent_mail`); `remote_agent_adapter.py`.
+Sources: `mcp_tgit_review.py` (`ReviewPaths`, `_state_dirs`, `import_patch_series`, `capture_mail`, `_install_mutt_sendmail`); `mcp_agent.py` (`_fetch_pending_agent_mail`); `remote_agent_service.py` (`_acknowledge_event_mail`, `_generate_review_patch`, `_fetch_pending_agent_mail`); `remote_agent_adapter.py`.

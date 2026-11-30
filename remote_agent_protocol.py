@@ -18,7 +18,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "review_replies", "get_submission", "get_project_repository"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "get_submission", "get_project_repository"})
 
 
 class RemoteProtocolError(ValueError):
@@ -76,7 +76,6 @@ def validate_request(value: object) -> dict[str, object]:
         "set_tools": common | {"agent_id", "tools"},
         "agent_tools": common | {"agent_id"},
         "summarize_history": common | {"agent_id"},
-        "review_replies": common | {"repo_path", "unacknowledged_only"},
         "get_submission": common | {"agent_id", "version"},
         "get_project_repository": common | {"source_path"},
         "submit_patch": common | {"agent_id", "base_commit", "head_commit", "version", "cover_letter_message", "derived_from"},
@@ -138,7 +137,6 @@ def validate_request(value: object) -> dict[str, object]:
         sources = value.get("derived_from", [])
         if not isinstance(sources, list) or any(not isinstance(source, dict) or set(source) != {"agent_id", "submitted_head"} or any(not isinstance(source[k], str) or not source[k].strip() for k in ("agent_id", "submitted_head")) for source in sources):
             raise RemoteProtocolError("derived_from must be a list of agent_id/submitted_head provenance entries")
-    elif operation == "review_replies":
         if not isinstance(value.get("repo_path"), str) or len(value["repo_path"]) > 4096:
             raise RemoteProtocolError("repo_path must be bounded text")
         if not isinstance(value.get("unacknowledged_only"), bool):
