@@ -36,6 +36,7 @@ class ReviewPaths:
     state_root: Path
     series_root: Path
     mail_spool: Path
+    list_inbox: Path
 
     @classmethod
     def from_environment(cls) -> ReviewPaths:
@@ -47,6 +48,7 @@ class ReviewPaths:
             state_root=state_root,
             series_root=state_root / "series",
             mail_spool=Path(os.environ.get("TGIT_REVIEW_MAILDIR") or state_root / "incoming").expanduser(),
+            list_inbox=Path(os.environ.get("TGIT_REVIEW_LIST_INBOX") or state_root / "list-inbox").expanduser(),
         )
 
 
@@ -157,24 +159,32 @@ def _message_id(message: Message) -> str | None:
     return str(value).strip() if value else None
 
 
+def _deliver_messages_to_maildirs(messages: list[Message], paths: ReviewPaths = DEFAULT_PATHS) -> None:
+    """Materialize in the list inbox, then idempotently copy to operator delivery."""
+    for destination in (paths.list_inbox, paths.mail_spool):
+        for folder in ("cur", "new", "tmp"):
+            (destination / folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+        maildir = mailbox.Maildir(destination, create=True)
+        try:
+            existing_ids = {
+                message_id
+                for _key, message in maildir.iteritems()
+                if (message_id := _message_id(message)) is not None
+            }
+            for message in messages:
+                message_id = _message_id(message)
+                if message_id is None:
+                    raise ValueError("List delivery requires a stable Message-ID")
+                if message_id not in existing_ids:
+                    maildir.add(message)
+                    existing_ids.add(message_id)
+        finally:
+            maildir.close()
+
+
 def _import_patches_to_maildir(patches: list[Message], paths: ReviewPaths = DEFAULT_PATHS) -> None:
-    """Add imported patches to the shared Maildir, without duplicate Message-IDs."""
-    _state_dirs(paths)
-    maildir = mailbox.Maildir(paths.mail_spool, create=True)
-    try:
-        existing_ids = {
-            message_id
-            for key in maildir.iterkeys()
-            if (message := maildir.get_message(key)) is not None
-            and (message_id := _message_id(message)) is not None
-        }
-        for patch in patches:
-            message_id = _message_id(patch)
-            if message_id is not None and message_id not in existing_ids:
-                maildir.add(patch)
-                existing_ids.add(message_id)
-    finally:
-        maildir.close()
+    """Materialize imported patches in the list inbox and operator delivery Maildir."""
+    _deliver_messages_to_maildirs(patches, paths)
 
 
 def _body(message: Message) -> str:

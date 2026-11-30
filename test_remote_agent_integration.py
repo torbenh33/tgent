@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import email.message
+import mailbox
 import io
 import json
 import os
@@ -404,12 +406,45 @@ def test_mail_pump_retains_errors_for_retry_and_drain(tmp_path, monkeypatch):
         "status": "partial", "submissions": [], "events": []}
 
 
+def test_virtual_list_maildir_delivery_is_idempotent_and_preserves_identity(tmp_path):
+    paths = mcp_tgit_review.ReviewPaths(
+        state_root=tmp_path / "state", series_root=tmp_path / "state/series",
+        mail_spool=tmp_path / "incoming", list_inbox=tmp_path / "list-inbox",
+    )
+    message = email.message.EmailMessage()
+    message["Message-ID"] = "<same@example.test>"
+    message["In-Reply-To"] = "<parent@example.test>"
+    message["References"] = "<root@example.test> <parent@example.test>"
+    message["Subject"] = "Patch"
+    message.set_content("body")
+    mcp_tgit_review._deliver_messages_to_maildirs([message], paths)
+    mcp_tgit_review._deliver_messages_to_maildirs([message], paths)
+    for destination in (paths.list_inbox, paths.mail_spool):
+        box = mailbox.Maildir(destination, create=False)
+        try:
+            stored = list(box)
+            assert len(stored) == 1
+            assert stored[0]["Message-ID"] == message["Message-ID"]
+            assert stored[0]["In-Reply-To"] == message["In-Reply-To"]
+            assert stored[0]["References"] == message["References"]
+            assert stored[0].get_payload() == message.get_payload()
+        finally:
+            box.close()
+
+
+def test_virtual_list_delivery_requires_message_id_and_reports_failure(tmp_path):
+    paths = mcp_tgit_review.ReviewPaths(tmp_path, tmp_path / "series", tmp_path / "incoming", tmp_path / "list")
+    with pytest.raises(ValueError, match="Message-ID"):
+        mcp_tgit_review._deliver_messages_to_maildirs([email.message.EmailMessage()], paths)
+
+
 def test_remote_submission_fetch_is_versioned_idempotent_and_not_redelivered(tmp_path, monkeypatch):
     # Exercise local API semantics with a synthetic, valid-looking mbox; isolate
     # all importer state and replace validation (covered separately) only here.
     paths = mcp_tgit_review.ReviewPaths(
         state_root=tmp_path / "review-state", series_root=tmp_path / "review-state/series",
         mail_spool=tmp_path / "maildir",
+        list_inbox=tmp_path / "list-inbox",
     )
     monkeypatch.setattr(mcp_tgit_review, "DEFAULT_PATHS", paths)
     calls = []

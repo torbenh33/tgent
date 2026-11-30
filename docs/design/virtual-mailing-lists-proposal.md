@@ -1,22 +1,22 @@
 # Virtual Mailing Lists: Design Proposal
 
-**Status:** proposal only; no runtime behavior is changed here. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior. The list expander, subscription store, delivery ledger, and moderation described below are not implemented in current runtime code.
+**Status:** Phase 1 implemented narrowly: newly routed remote lifecycle messages and accepted remote patch messages are materialized in one configured list-inbox Maildir and copied idempotently to the operator delivery Maildir. There is no subscription store, durable delivery ledger, multi-Maildir MUA support, per-agent delivery, or MUA exposure to agents. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior.
 
 ## Summary and recommendation
 
-Introduce a local virtual-list delivery service with explicit subscriptions and a durable per-recipient delivery ledger. A submission is one immutable RFC 5322 message; each eligible mailbox gets its own stored copy carrying the same `Message-ID`, `In-Reply-To`, `References`, and content. Delivery state is per recipient, not encoded by rewriting the message. Keep the operator’s review Maildir usable by Mutt, add separately configured assistant/orchestrator and worker Maildirs, and expose explicit fetch/ack operations to non-human consumers.
+Introduce a local virtual-list delivery service with explicit subscriptions and a durable per-recipient delivery ledger. The virtual-list structure consists of a list inbox Maildir and a separate delivery Maildir for each recipient. Lifecycle messages and patch messages materialize in the list inbox; each eligible recipient then receives a distinct stored copy carrying the same `Message-ID`, `In-Reply-To`, `References`, and content. Delivery state is per recipient, not encoded by rewriting the message. The operator’s existing `~/.local/state/tgit-review/incoming` Maildir is designated as the operator recipient’s delivery Maildir, not as the list inbox or as the review-series mailbox for these messages. The list inbox plus recipient delivery Maildirs replace the operator review Maildir as the virtual-list structure for lifecycle messages and patches. Agent recipients have their own delivery Maildirs, which may be removed with the agent.
 
-Recommendation: first implement a small virtual list expander over existing captured mail and event sources, using stable message identity plus a transactional outbox/recipient ledger. Keep list delivery local and independent of review-series identity and acknowledgement semantics.
+Recommendation: first implement a small virtual-list expander that materializes lifecycle messages and patches in the configured list inbox and delivers copies to configured recipient Maildirs, using stable message identity plus a transactional outbox/recipient ledger. Keep list delivery local and independent of review-series identity and acknowledgement semantics. Treat `~/.local/state/tgit-review/incoming` as the operator recipient’s delivery Maildir; it is no longer the shared destination for lifecycle messages and patches.
 
 ## Current project baseline
 
-`mcp_tgit_review.py` installs a Mutt sendmail wrapper. Its `--capture-mail` path reads stdin, stores raw message bytes in a private Maildir (`new/`), and suppresses repeated byte-identical submissions by a SHA-256 filename, including messages moved to `cur/`. That is local capture, not transport or distribution. The importer for patch series parses and validates mbox content and imports patch messages into the review Maildir; it has review-series identity, provenance, and acknowledgement separate from general mail. Maildir itself does not deduplicate on `Message-ID`.
+`mcp_tgit_review.py` installs a Mutt sendmail wrapper. Its `--capture-mail` path reads stdin, stores raw message bytes in a private Maildir (`new/`), and suppresses repeated byte-identical submissions by a SHA-256 filename, including messages moved to `cur/`. That is local capture, not transport or distribution. The importer for patch series parses and validates mbox content and retains review-series identity and provenance separately from general mail. Phase 1 routes accepted patch messages to the list inbox and operator delivery Maildir. Maildir itself does not deduplicate on `Message-ID`; Phase 1 scans each destination before insertion.
 
-`mcp_agent.py` imports remote submission mboxes and lifecycle messages into the same review Maildir. Lifecycle events are acknowledged remotely after local insertion, while the current event insertion uses `Maildir.add`; crash/retry safety therefore depends on stable event IDs/Message-IDs and importer-side duplicate checks, not a universal Maildir guarantee. Existing docs propose stable event IDs, batch fetches, and explicit acknowledgement, and explicitly distinguish future intake from review replies. Preserve these boundaries.
+`mcp_agent.py` retains remote submission mbox validation and review-series provenance; newly accepted patch messages and remote lifecycle messages now materialize in `TGIT_REVIEW_LIST_INBOX` (default `$XDG_STATE_HOME/tgit-review/list-inbox`, with existing XDG fallback) and are copied to `TGIT_REVIEW_MAILDIR` (default `.../tgit-review/incoming`). Existing files are not moved. Each insertion is idempotent by Message-ID within its destination. Lifecycle source acknowledgement follows successful insertion in both Maildirs; failures surface as event errors for retry. This is not a transactional outbox: a partial insertion can leave one mailbox ahead, and retry completes the other. Review-series manifest/provenance remains in the existing state tree.
 
 ## Concepts and identity
 
-All identity, ledger, and delivery semantics below are design targets, not implementation claims. Current capture deduplicates raw byte-identical messages; patch import uses Message-ID where available; remote lifecycle import has a narrower remote-event acknowledgement path. None provides general list delivery or exactly-once semantics.
+Durable ledger semantics below are design targets, not implementation claims. Phase 1 delivery scans each destination Maildir for matching Message-ID before adding, preserving message/thread headers and avoiding duplicates on retries. It has no cross-mailbox transaction or durable ledger. Current capture separately deduplicates raw byte-identical messages.
 
 - **List:** stable address such as `review@localhost`, `agents@localhost`, or `lifecycle@localhost`, with a policy and subscription set.
 - **Principal/mailbox:** operator, assistant/orchestrator, or worker identity. A principal can own multiple folders, but each delivery target has a distinct Maildir and acknowledgement namespace.
@@ -40,7 +40,7 @@ On accepted submission, persist canonical message and an outbox record atomicall
 
 ## Read, fetch, acknowledgement
 
-Operator reads via Mutt and its Maildir flags. Assistant and workers fetch bounded batches from their own mailbox/API, with stable delivery IDs, pagination, metadata and body limits. Fetch is non-destructive and does not acknowledge. `ack(delivery_ids)` validates mailbox ownership and records processing acknowledgement; optional `mark_read` is separate. Unacknowledged messages remain retrievable after restart. Repeated fetch returns the same delivery identity and message ID. Moving/expunging files in Mutt must not change another recipient’s state. Keep retention/expunge separate from ack and define an audit retention policy.
+The operator reads the operator recipient’s delivery Maildir via Mutt; assistant and worker recipients use their own delivery Maildirs/API. Each recipient mailbox has independent Seen/read state. Bounded fetch and explicit processing acknowledgement may be added for non-human consumers; fetch must be non-destructive and acknowledge only through an explicit operation. Moving or expunging files in one recipient Maildir must not change another recipient’s state. Keep retention/expunge separate from acknowledgement and define an audit retention policy.
 
 ## Moderation, permissions, and safety
 
@@ -50,13 +50,19 @@ A local list can initially be open to configured local principals, but every sen
 
 Keep event creation/materialization distinct from distribution. Producers (local controller or remote service) create stable event records; a mail adapter renders one canonical message with deterministic Message-ID and threading headers. List subscriptions select recipients, including operator, assistant, and selected workers. A remote event is acknowledged as materialized only after the source event and canonical message are durably recorded locally; each local recipient delivery then has its own ledger state. Remote source acknowledgement must not be confused with recipient processing acknowledgement.
 
-Review PR mail and replies remain associated with their existing series/version and `mcp_tgit_review` acknowledgement mechanism. A list copy may be made for a review list, but do not replace review-series records, patch validation, or reply association. Keep operator review Maildir and its established behavior intact throughout migration.
+Review PR mail and replies remain associated with their existing series/version and `mcp_tgit_review` mechanisms. Phase 1 materializes accepted patch messages in the configured list inbox and operator recipient Maildir while retaining review-series records, patch validation, and provenance. Other review-specific workflows remain unchanged.
 
 ## Options and tradeoffs
 
 **Custom virtual expander (recommended initially):** small footprint, precise local recipient/read/ack semantics, compatibility with existing sendmail capture and Maildir importer, straightforward offline operation. Costs: this project owns subscription, moderation, concurrency, and retry logic; careful tests and state migrations are required.
 
 **Full MTA/list manager:** standard transport and mature list features may be preferable for external email, bounces, authentication, and larger populations. It introduces SMTP/security/operations and may be disproportionate for local agent mail. Re-evaluate when external transport or broad membership is required; keep a local adapter and ledger API so transport can change.
+
+## Phase 1 implementation and Phase 2 contract
+
+Phase 1 configures exactly one list inbox (`TGIT_REVIEW_LIST_INBOX`) and one operator recipient (`TGIT_REVIEW_MAILDIR`). Newly routed remote lifecycle messages and accepted remote patch messages use the same stable Message-ID in both Maildirs. Retries scan each destination and avoid duplicates. Existing Maildir contents are untouched; routing changes apply to future import attempts only. The patch importer continues to validate mboxes and preserve series/revision provenance. Captured outgoing mail and review-specific workflows are not relocated or removed. Delivery is sequential rather than transactional, so errors are reported and source acknowledgement is withheld until both local insertions succeed.
+
+Phase 2 should define `mcp_mua` Maildir selection/enumeration before adding MUA behavior: enumerate configured mailbox IDs and safe display labels (never infer paths from untrusted input); select one configured mailbox per operation; return mailbox identity with message/delivery identity; bound listing/fetch size; and scope read/ack/move/delete operations to the selected mailbox. The contract must specify default selection, invalid-ID errors, pagination/stable cursors, and whether mutation is supported. This is a design target only; this phase does not modify `mcp_mua`, expose it to agents, or implement multiple mailboxes.
 
 ## Staged migration
 
@@ -65,8 +71,8 @@ Review PR mail and replies remain associated with their existing series/version 
 3. **Deliver a second mailbox:** enable one non-operator target (assistant) for a test list. Insert per-recipient copies, verify idempotent retries and distinct flags/ack. Operator remains on the old path.
 4. **Lifecycle routing:** route selected stable-ID lifecycle events to subscribed mailboxes. Persist source materialization separately from per-recipient delivery and processing ack. Keep patch-series path unchanged.
 5. **Worker mailboxes and policy:** add worker subscriptions, bounded fetch/ack API, moderation and authorization tests. Never let mail trigger execution automatically.
-6. **Operator cutover by list:** route newly accepted messages to operator Mutt Maildir through the same expander; retain compatibility address and legacy imports. Avoid relocating existing files or changing IDs.
-7. **Retirement:** only after reconciliation and rollback window, retire redundant capture/import paths per list. Keep review importer and review acknowledgment semantics unless separately redesigned.
+6. **Operator cutover by list:** route newly accepted lifecycle messages and patches through the list inbox and deliver the operator copy to `~/.local/state/tgit-review/incoming`, designated as the operator recipient’s delivery Maildir. The operator review Maildir is no longer the shared materialization destination for these messages; the list inbox and per-recipient delivery Maildirs are the virtual-list structure. Preserve existing message IDs and review-series identities where applicable, and plan any file relocation explicitly.
+7. **Retirement:** only after reconciliation and rollback window, retire redundant capture/import paths per list. Preserve remote patch import and the minimum series/revision provenance it requires until those responsibilities are deliberately migrated; the retired review-query and review-acknowledgement APIs are not part of the virtual-list delivery ledger.
 
 ## Open decisions and deployment verification
 

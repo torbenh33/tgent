@@ -292,11 +292,8 @@ async def stop_agent(agent_id: str) -> dict[str, Any]:
 
 
 def _notify_halted_patch(agent: dict[str, Any], result: dict[str, Any], review_module: Any) -> None:
-    """Deliver a concise operator notice to the review Maildir."""
+    """Deliver a concise operator notice through the lifecycle list inbox."""
     paths = review_module.DEFAULT_PATHS
-    paths.mail_spool.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for folder in ("cur", "new", "tmp"):
-        (paths.mail_spool / folder).mkdir(mode=0o700, exist_ok=True)
     message = email.message.EmailMessage()
     agent_id = str(result.get("agent_id", "unknown"))
     name = agent.get("name") or agent_id
@@ -311,6 +308,7 @@ def _notify_halted_patch(agent: dict[str, Any], result: dict[str, Any], review_m
     message["Reply-To"] = reply_to
     message["To"] = os.environ.get("USER", "operator")
     message["Date"] = email.utils.formatdate(localtime=True)
+    message["Message-ID"] = f"<tgit-halted-patch-{agent_id}-{result.get('submitted_head') or result.get('series_id', 'unknown')}@localhost>"
     message["Subject"] = f"[tgit-agent] Patch ready for halted agent {agent_id}"
     message.set_content(
         f"A new remote patch was imported for an inactive agent.\n\n"
@@ -321,15 +319,11 @@ def _notify_halted_patch(agent: dict[str, Any], result: dict[str, Any], review_m
         "work; continue_agent is available only for eligible halted/stopped agents "
         "without a submitted patch.\n"
     )
-    box = mailbox.Maildir(paths.mail_spool, create=True)
-    try:
-        box.add(message)
-    finally:
-        box.close()
+    review_module._deliver_messages_to_maildirs([message], paths)
 
 
 async def _fetch_pending_agent_mail() -> dict[str, Any]:
-    """Import pending remote submission PRs and lifecycle mail into review Maildir."""
+    """Import remote patch provenance and route lifecycle/patch mail via list inbox."""
     remote = _remote_adapter()
     if remote is None:
         return {"status": "error", "message": "Remote review requires remote mode.", "agents": []}
@@ -380,20 +374,7 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
                 raise ValueError(event["error"])
             message = email.message_from_string(event["message"])
             paths = review_module.DEFAULT_PATHS
-            paths.mail_spool.mkdir(mode=0o700, parents=True, exist_ok=True)
-            for folder in ("cur", "new", "tmp"):
-                (paths.mail_spool / folder).mkdir(mode=0o700, exist_ok=True)
-            box = mailbox.Maildir(paths.mail_spool, create=True)
-            try:
-                message_id = message.get("Message-ID", "")
-                already_imported = any(
-                    stored.get("Message-ID", "") == message_id
-                    for _key, stored in box.iteritems()
-                ) if message_id else False
-                if not already_imported:
-                    box.add(message)
-            finally:
-                box.close()
+            review_module._deliver_messages_to_maildirs([message], paths)
             await asyncio.to_thread(remote.acknowledge_event_mail, event["event_id"], message.get("Message-ID", ""))
             event_results.append({"event_id": event["event_id"], "status": "ok"})
         except Exception as err:

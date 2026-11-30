@@ -11,6 +11,7 @@ import subprocess
 from datetime import datetime, timezone
 
 import pytest
+import mcp_tgit_review
 from pathlib import Path, PurePosixPath
 
 from agent_sandbox import RuntimeManifest, SandboxRuntimeLayout, write_runtime_manifest
@@ -427,9 +428,10 @@ def test_halted_patch_notification_has_real_newlines(tmp_path, monkeypatch):
 
     spool = tmp_path / "mail"
     monkeypatch.setenv("USER", "operator")
+    paths = mcp_tgit_review.ReviewPaths(tmp_path, tmp_path / "series", spool, tmp_path / "list-inbox")
     _notify_halted_patch({"name": "Worker", "state": "halted"},
                          {"agent_id": "agent-1", "series_id": "remote-agent-1"},
-                         SimpleNamespace(DEFAULT_PATHS=SimpleNamespace(mail_spool=spool)))
+                         SimpleNamespace(DEFAULT_PATHS=paths, _deliver_messages_to_maildirs=mcp_tgit_review._deliver_messages_to_maildirs))
     message = next(iter(mailbox.Maildir(spool)))
     body = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
     assert "\\n" not in body
