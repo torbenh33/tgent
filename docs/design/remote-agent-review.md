@@ -30,16 +30,7 @@ The versioned Git ref is also available for manual recovery: fetch it from the r
 
 ## Read and reply to comments
 
-Use the series ID returned by the import:
-
-```text
-list_review_series(repo_path="/path/to/project")
-get_reviews(series_id="remote-a-123")
-get_reviews(series_id="remote-a-123", unacknowledged_only=true)
-get_review_replies(repo_path="/path/to/project", unacknowledged_only=true)
-```
-
-`get_review_replies` returns individual reply details across all series for a repository in one call (optionally only unacknowledged replies). In remote-agent mode, use `get_remote_review_replies(repo_path, unacknowledged_only)` to fetch that report through one remote request; it is read-only and does not acknowledge or resolve comments. `list_review_series` shows each series' revisions and counts of captured and unacknowledged replies. Reviews are matched to patches through email `In-Reply-To`/`References` Message-IDs. Reply to the patch email using your configured review mail workflow; captured replies then appear in `get_reviews`. Use `get_unmatched_reviews` if a reply was captured but could not be associated with a patch.
+Remote submission imports retain a minimal series/revision record for provenance and idempotency. The prior review-reply queries, unmatched-review reporting, acknowledgement, and local patch-series export tools have been removed. Use your mail client to inspect imported messages; no review query or acknowledgement MCP tool is provided.
 
 To send feedback to an agent that is still live, explicitly continue it with `continue_agent(agent_id, messages)`. For example:
 
@@ -49,13 +40,7 @@ To send feedback to an agent that is still live, explicitly continue it with `co
 ]
 ```
 
-The `messages` argument is a list of conversation message objects; include enough review and patch context for the agent to understand the comment. `continue_agent` sends feedback to a live waiting agent, or (for eligible inactive `halted`/`stopped` agents without a submitted patch) creates a new child from saved history and snapshot. It does not resume an inactive `awaiting_review`/`review_received` worker. See [Continuation and recovery by lifecycle state](#continuation-and-recovery-by-lifecycle-state) below for the full state matrix, restrictions, and what a child restart preserves or resets. Review replies are **not** automatically forwarded to the agent, and `acknowledge_reviews` only marks replies as seen—it does not send feedback or mark comments fixed. Acknowledge IDs after you have handled them, for example:
-
-```text
-acknowledge_reviews(series_id="remote-a-123", review_ids=["<review-id>"])
-```
-
-If the agent is stopped or unavailable, keep the review visible and provide feedback when continuing an available agent; do not treat acknowledgement as resolution. The agent's subsequent committed submission can be imported as another revision under the same `remote-<agent-id>` series. Check the revision and patch IDs to see its response.
+The `messages` argument is a list of conversation message objects; include enough review and patch context for the agent to understand the comment. `continue_agent` sends feedback to a live waiting agent, or (for eligible inactive `halted`/`stopped` agents without a submitted patch) creates a new child from saved history and snapshot. It does not resume an inactive `awaiting_review`/`review_received` worker. See [Continuation and recovery by lifecycle state](#continuation-and-recovery-by-lifecycle-state) below for the full state matrix, restrictions, and what a child restart preserves or resets. Review replies are **not** automatically forwarded to the agent. If the agent is stopped or unavailable, retain the message in your mail client and provide feedback when continuing an available agent. The agent's subsequent committed submission can be imported as another version under the corresponding remote-agent series; the import result reports its status and provenance.
 
 ## Continuation and recovery by lifecycle state
 

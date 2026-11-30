@@ -22,7 +22,6 @@ import tempfile
 import time
 from dataclasses import dataclass
 from email.message import Message
-from email.utils import getaddresses
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +31,7 @@ mcp = FastMCP("tgit-review")
 
 @dataclass(frozen=True)
 class ReviewPaths:
-    """Filesystem locations used by the review server.
-
-    Constructing an instance with temporary directories lets unit tests exercise
-    storage and mail-matching behavior without touching the user's state.
-    """
+    """Filesystem locations used by the review importer and mail capture."""
 
     state_root: Path
     series_root: Path
@@ -58,19 +53,13 @@ class ReviewPaths:
 DEFAULT_PATHS = ReviewPaths.from_environment()
 # Keep these names for callers that use the server's default locations.
 STATE_ROOT = DEFAULT_PATHS.state_root
-SERIES_ROOT = DEFAULT_PATHS.series_root
 MAIL_SPOOL = DEFAULT_PATHS.mail_spool
-MESSAGE_ID_RE = re.compile(r"<[^>\s]+>")
 SERIES_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
 
 def _git(repo_path: str, args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", repo_path, *args], capture_output=True, text=True, check=False)
 
-
-def _git_bytes(repo_path: str, args: list[str]) -> subprocess.CompletedProcess[bytes]:
-    """Run Git without decoding output, for RFC 5322 patch payloads."""
-    return subprocess.run(["git", "-C", repo_path, *args], capture_output=True, check=False)
 
 
 def _resolve_repo(repo_path: str) -> tuple[str | None, str | None]:
@@ -147,30 +136,6 @@ def _parse_mbox(raw: bytes) -> list[Message]:
         finally:
             box.close()
 
-def _apply_reply_to(raw: bytes, reply_to: str) -> bytes:
-    """Set Reply-To on every message while preserving Message-IDs and threading."""
-    if not reply_to or "\n" in reply_to or "\r" in reply_to:
-        raise ValueError("Reply-To must be a valid single-line identity")
-    messages = _parse_mbox(raw)
-    for message in messages:
-        if message.get("Reply-To"):
-            message.replace_header("Reply-To", reply_to)
-        else:
-            message["Reply-To"] = reply_to
-    return _serialize_mbox(messages)
-
-
-def _include_agent_history_summary(message: Message, summary: str) -> None:
-    """Insert an already-generated agent summary into a cover-letter body."""
-    if not summary.strip():
-        return
-    body = _body(message)
-    block = f"Agent history summary:\n{summary.strip()}"
-    if "*** BLURB HERE ***" in body:
-        body = body.replace("*** BLURB HERE ***", block, 1)
-    else:
-        body = block + "\n\n" + body
-    message.set_content(body)
 
 
 def _serialize_mbox(messages: list[Message]) -> bytes:
@@ -193,7 +158,7 @@ def _message_id(message: Message) -> str | None:
 
 
 def _import_patches_to_maildir(patches: list[Message], paths: ReviewPaths = DEFAULT_PATHS) -> None:
-    """Add exported patches to the shared Maildir, without duplicate Message-IDs."""
+    """Add imported patches to the shared Maildir, without duplicate Message-IDs."""
     _state_dirs(paths)
     maildir = mailbox.Maildir(paths.mail_spool, create=True)
     try:
@@ -210,10 +175,6 @@ def _import_patches_to_maildir(patches: list[Message], paths: ReviewPaths = DEFA
                 existing_ids.add(message_id)
     finally:
         maildir.close()
-
-
-def _headers(message: Message, *names: str) -> list[str]:
-    return [item for name in names for item in MESSAGE_ID_RE.findall(str(message.get(name, "")))]
 
 
 def _body(message: Message) -> str:
@@ -234,175 +195,6 @@ def _body(message: Message) -> str:
         return payload.decode(part.get_content_charset() or "utf-8", errors="replace")
 
 
-@mcp.tool()
-def export_patch_series(
-    base: str,
-    head: str = "HEAD",
-    repo_path: str = ".",
-    series_id: str | None = None,
-    cover_letter: str = "",
-    agent_history_summary: str = "",
-) -> dict[str, Any]:
-    """Export ``base..head`` as an mbox, creating or revising a review series.
-
-    Mboxes include a numbered cover letter (patch 0), including for a
-    single-commit series. Git generates patch 0 with the series summary and
-    diffstat. If supplied, ``cover_letter`` uses its first line as the subject
-    and remaining lines as introductory text in place of Git's blurb
-    placeholder; otherwise a stable subject and introductory summary are
-    derived from commit subjects. This only reads committed Git
-    history and does not alter the worktree. Pass the returned mbox_path to Mutt;
-    pass its series_id again for a new revision.
-    """
-    repo, error = _resolve_repo(repo_path)
-    if error:
-        return {"status": "error", "message": error, "repo_path": repo_path}
-    assert repo is not None
-    base_sha, error = _commit(repo, base, "base")
-    if error:
-        return {"status": "error", "message": error, "repo_path": repo}
-    head_sha, error = _commit(repo, head, "head")
-    if error:
-        return {"status": "error", "message": error, "repo_path": repo}
-
-    count = _git(repo, ["rev-list", "--no-merges", "--count", f"{base_sha}..{head_sha}"])
-    if count.returncode:
-        return {"status": "error", "message": "Failed to inspect commit range.", "stderr": count.stderr}
-    commit_count = int(count.stdout.strip() or "0")
-    if commit_count < 1:
-        return {"status": "error", "message": "The selected range contains no non-merge commits."}
-
-    _state_dirs()
-    if series_id is None or not series_id.strip():
-        series_id = f"review-{os.urandom(5).hex()}"
-        manifest: dict[str, Any] = {
-            "series_id": series_id,
-            "repo_path": repo,
-            "created_at": int(time.time()),
-            "revisions": [],
-            "acknowledged_review_ids": [],
-        }
-        series_dir = SERIES_ROOT / series_id
-        series_dir.mkdir(mode=0o700)
-        manifest_path = series_dir / "manifest.json"
-    else:
-        series_id = series_id.strip()
-        if not _safe_series_id(series_id):
-            return {"status": "error", "message": "Invalid series_id."}
-        try:
-            manifest, manifest_path = _load_manifest(series_id)
-        except ValueError as err:
-            return {"status": "error", "message": str(err)}
-        if manifest is None:
-            return {"status": "error", "message": "Unknown series_id.", "series_id": series_id}
-        if manifest.get("repo_path") != repo:
-            return {"status": "error", "message": "Series belongs to a different repository."}
-        series_dir = manifest_path.parent
-
-    revisions = manifest.get("revisions")
-    if not isinstance(revisions, list):
-        return {"status": "error", "message": "Series manifest has invalid revisions."}
-    revision_number = len(revisions) + 1
-    reply_to_address = os.environ.get("TGIT_REVIEW_REPLY_TO", "agent <agent@localhost>").strip()
-    if not reply_to_address or "\n" in reply_to_address or "\r" in reply_to_address:
-        return {
-            "status": "error",
-            "message": "Set TGIT_REVIEW_REPLY_TO to this agent's reply address.",
-        }
-
-    exported = _git_bytes(
-        repo,
-        [
-            "format-patch", "--stdout", "--thread=shallow", "--numbered",
-            "--cover-letter",
-            f"{base_sha}..{head_sha}",
-        ],
-    )
-    if exported.returncode:
-        return {
-            "status": "error",
-            "message": "git format-patch failed.",
-            "stderr": exported.stderr.decode("utf-8", errors="replace"),
-        }
-    raw = exported.stdout
-    if not raw.strip():
-        return {"status": "error", "message": "git format-patch produced an empty mbox."}
-    try:
-        patches = _parse_mbox(raw)
-    except (OSError, mailbox.Error, email.errors.MessageError) as err:
-        return {"status": "error", "message": f"Could not parse generated mbox: {err}"}
-
-    # --add-header is not reliably applied to Git’s generated cover letter.
-    # Explicitly set it on every message so replies to the summary are captured.
-    for patch in patches:
-        if patch.get("Reply-To"):
-            patch.replace_header("Reply-To", reply_to_address)
-        else:
-            patch["Reply-To"] = reply_to_address
-
-    if cover_letter:
-        title, separator, body = cover_letter.strip().partition("\n")
-        if not title.strip():
-            return {"status": "error", "message": "The cover letter must start with a subject line."}
-        patches[0].replace_header("Subject", f"[PATCH 0/{commit_count}] {title.strip()}")
-        generated_body = _body(patches[0])
-        introduction = body.strip() if separator else ""
-        generated_body = generated_body.replace("*** BLURB HERE ***", introduction, 1)
-        patches[0].set_content(generated_body)
-    else:
-        # Derive a deterministic, useful subject from the commit subjects; Git's
-        # default cover subject is the literal placeholder "*** SUBJECT HERE ***".
-        subjects = _git(repo, ["log", "--no-merges", "--format=%s", "--reverse", f"{base_sha}..{head_sha}"])
-        commit_subjects = [line.strip() for line in subjects.stdout.splitlines() if line.strip()]
-        summary = "; ".join(commit_subjects[:3])
-        if len(commit_subjects) > 3:
-            summary += f"; and {len(commit_subjects) - 3} more"
-        summary = summary or f"{commit_count} patch series"
-        patches[0].replace_header("Subject", f"[PATCH 0/{commit_count}] {summary}")
-        generated_body = _body(patches[0])
-        patch_word = "patch" if commit_count == 1 else "patches"
-        generated_body = generated_body.replace(
-            "*** BLURB HERE ***",
-            f"This series contains {commit_count} {patch_word}: {summary}.",
-            1,
-        )
-        patches[0].set_content(generated_body)
-
-    _include_agent_history_summary(patches[0], agent_history_summary)
-
-    # Serialize the modified messages unconditionally: format-patch's raw mbox
-    # does not include headers added to the parsed Message objects above.
-    raw = _serialize_mbox(patches)
-
-    patch_ids = [_message_id(patch) for patch in patches]
-    expected_messages = commit_count + 1
-    if len(patches) != expected_messages or any(patch_id is None for patch_id in patch_ids):
-        return {
-            "status": "error",
-            "message": "Generated mbox must contain one Message-ID per patch.",
-            "commit_count": commit_count,
-            "expected_patch_count": expected_messages,
-            "patch_count": len(patches),
-        }
-
-    mbox_path = series_dir / f"v{revision_number}.mbox"
-    _atomic_write(mbox_path, raw)
-    revision = {
-        "revision": revision_number,
-        "base": base_sha,
-        "head": head_sha,
-        "commit_count": commit_count,
-        "patch_message_ids": patch_ids,
-        "mbox_path": str(mbox_path),
-        "created_at": int(time.time()),
-    }
-    revisions.append(revision)
-    _write_manifest(manifest_path, manifest)
-    try:
-        _import_patches_to_maildir(patches)
-    except (OSError, mailbox.Error) as err:
-        return {"status": "error", "message": f"Could not add patches to the review Maildir: {err}", "series_id": series_id}
-    return {"status": "ok", "series_id": series_id, **revision}
 
 def import_patch_series(
     raw: bytes,
@@ -415,7 +207,7 @@ def import_patch_series(
     redeliver_existing: bool = True,
     submission_version: int | None = None,
 ) -> dict[str, Any]:
-    """Validate and import a complete remote mbox into the normal review store.
+    """Validate and import a complete remote mbox into the review Maildir.
 
     The supplied cover letter is retained verbatim (and is therefore authored
     by the remote agent); patch Message-IDs are not regenerated.
@@ -502,252 +294,6 @@ def import_patch_series(
     return {"status": "ok", "series_id": series_id, **revision}
 
 
-def _known_patches(paths: ReviewPaths = DEFAULT_PATHS) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-    """Return patch Message-IDs and their owning series/revision records."""
-    result: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-    for path in paths.series_root.glob("*/manifest.json"):
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(manifest, dict):
-            continue
-        for revision in manifest.get("revisions", []):
-            if not isinstance(revision, dict):
-                continue
-            for patch_id in revision.get("patch_message_ids", []):
-                if isinstance(patch_id, str):
-                    result.append((patch_id, manifest, revision))
-    return result
-
-def _reviews(paths: ReviewPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
-    """Read captured mail and associate replies with known patch messages.
-
-    The paths argument keeps this filesystem-backed behavior isolated and
-    straightforward to test using a temporary directory.
-    """
-    _state_dirs(paths)
-    known = _known_patches(paths)
-    known_patch_ids = {patch_id for patch_id, _manifest, _revision in known}
-    output: list[dict[str, Any]] = []
-    mail_paths = [
-        *paths.mail_spool.glob("*.eml"),  # Read messages from the previous flat-spool format.
-        *paths.mail_spool.joinpath("new").iterdir(),
-        *paths.mail_spool.joinpath("cur").iterdir(),
-    ]
-    for path in sorted(mail_paths):
-        if not path.is_file():
-            continue
-        try:
-            raw = path.read_bytes()
-            message = email.message_from_bytes(raw, policy=email.policy.default)
-        except (OSError, email.errors.MessageError):
-            continue
-        message_id = _message_id(message)
-        # Outbound patch messages share this Maildir with replies, but are not reviews.
-        if message_id in known_patch_ids:
-            continue
-        thread_ids = _headers(message, "In-Reply-To", "References")
-        match = next((entry for thread_id in thread_ids for entry in known if entry[0] == thread_id), None)
-        review_id = message_id or f"sha256:{hashlib.sha256(raw).hexdigest()}"
-        patch_id, manifest, revision = match if match is not None else (None, None, None)
-        acknowledged = bool(manifest) and review_id in manifest.get("acknowledged_review_ids", [])
-        output.append({
-            "review_id": review_id,
-            "series_id": manifest.get("series_id") if manifest else None,
-            "revision": revision.get("revision") if revision else None,
-            "patch_message_id": patch_id,
-            "from": str(message.get("From", "")),
-            "to": str(message.get("To", "")),
-            "date": str(message.get("Date", "")),
-            "subject": str(message.get("Subject", "")),
-            "in_reply_to": str(message.get("In-Reply-To", "")),
-            "references": str(message.get("References", "")),
-            "body": _body(message),
-            "raw_path": str(path),
-            "acknowledged": acknowledged,
-        })
-    return output
-
-
-@mcp.tool()
-def list_review_series(repo_path: str = ".") -> dict[str, Any]:
-    """List review series and captured-reply counts for one Git repository."""
-    repo, error = _resolve_repo(repo_path)
-    if error:
-        return {"status": "error", "message": error}
-    _state_dirs()
-    reviews = _reviews()
-    result = []
-    for path in sorted(SERIES_ROOT.glob("*/manifest.json")):
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if manifest.get("repo_path") != repo:
-            continue
-        series_reviews = [item for item in reviews if item["series_id"] == manifest.get("series_id")]
-        result.append({
-            "series_id": manifest.get("series_id"),
-            "revisions": manifest.get("revisions", []),
-            "review_count": len(series_reviews),
-            "unacknowledged_count": sum(not item["acknowledged"] for item in series_reviews),
-        })
-    return {"status": "ok", "repo_path": repo, "series": result}
-
-
-def _get_review_replies(repo_path: str = ".", unacknowledged_only: bool = False) -> dict[str, Any]:
-    """Return captured replies across all review series for one Git repository.
-
-    Reporting is read-only: it does not acknowledge replies or mark comments
-    resolved. Each reply includes its series, revision, and patch Message-ID.
-    """
-    repo, error = _resolve_repo(repo_path)
-    if error:
-        return {"status": "error", "message": error}
-    series_ids: set[str] = set()
-    for path in SERIES_ROOT.glob("*/manifest.json"):
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        series_id = manifest.get("series_id")
-        if manifest.get("repo_path") == repo and isinstance(series_id, str):
-            series_ids.add(series_id)
-    reviews = [item for item in _reviews() if item["series_id"] in series_ids]
-    if unacknowledged_only:
-        reviews = [item for item in reviews if not item["acknowledged"]]
-    return {"status": "ok", "repo_path": repo, "review_count": len(reviews),
-            "unacknowledged_count": sum(not item["acknowledged"] for item in reviews),
-            "reviews": reviews}
-
-
-@mcp.tool()
-def get_review_replies(repo_path: str = ".", unacknowledged_only: bool = False) -> dict[str, Any]:
-    """Return captured replies across all review series for one Git repository."""
-    return _get_review_replies(repo_path, unacknowledged_only)
-
-
-@mcp.tool()
-def get_reviews(series_id: str, unacknowledged_only: bool = False) -> dict[str, Any]:
-    """Return captured review replies threaded to patches in a series."""
-    if not _safe_series_id(series_id):
-        return {"status": "error", "message": "Invalid series_id."}
-    try:
-        manifest, _ = _load_manifest(series_id)
-    except ValueError as err:
-        return {"status": "error", "message": str(err)}
-    if manifest is None:
-        return {"status": "error", "message": "Unknown series_id.", "series_id": series_id}
-    reviews = [item for item in _reviews() if item["series_id"] == series_id]
-    if unacknowledged_only:
-        reviews = [item for item in reviews if not item["acknowledged"]]
-    return {"status": "ok", "series_id": series_id, "reviews": reviews}
-
-
-@mcp.tool()
-def get_unmatched_reviews() -> dict[str, Any]:
-    """Return captured mail that does not reference an exported patch Message-ID."""
-    return {"status": "ok", "reviews": [item for item in _reviews() if item["series_id"] is None]}
-
-
-def _maildir_messages(paths: ReviewPaths) -> list[tuple[Path, bytes]]:
-    """Read message files from both Maildir arrival and seen folders."""
-    messages: list[tuple[Path, bytes]] = []
-    for folder in ("new", "cur"):
-        for path in (paths.mail_spool / folder).iterdir():
-            if not path.is_file():
-                continue
-            try:
-                messages.append((path, path.read_bytes()))
-            except OSError:
-                continue
-    return messages
-
-
-@mcp.tool()
-def wait_for_mail(timeout_seconds: int = 300) -> dict[str, Any]:
-    """Wait for a newly arrived Maildir message addressed to this agent.
-
-    The agent's address is taken from ``TGIT_REVIEW_REPLY_TO``. A message is
-    eligible when that address appears in its To or Cc header.
-    """
-    if timeout_seconds < 0:
-        return {"status": "error", "message": "timeout_seconds must not be negative."}
-    reply_to = os.environ.get("TGIT_REVIEW_REPLY_TO", "agent <agent@localhost>").strip()
-    agent_addresses = {
-        address.casefold()
-        for _name, address in getaddresses([reply_to])
-        if address
-    }
-    if not agent_addresses:
-        return {"status": "error", "message": "Set TGIT_REVIEW_REPLY_TO to this agent's reply address."}
-
-    _state_dirs()
-    # Existing mail must not immediately satisfy a wait; compare content so a
-    # Maildir rename from new/ to cur/ does not appear to be a fresh message.
-    existing = {hashlib.sha256(raw).digest() for _path, raw in _maildir_messages(DEFAULT_PATHS)}
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        for path, raw in _maildir_messages(DEFAULT_PATHS):
-            digest = hashlib.sha256(raw).digest()
-            if digest in existing:
-                continue
-            existing.add(digest)
-            try:
-                message = email.message_from_bytes(raw, policy=email.policy.default)
-            except email.errors.MessageError:
-                continue
-            recipients = {
-                address.casefold()
-                for _name, address in getaddresses([
-                    str(message.get("To", "")),
-                    str(message.get("Cc", "")),
-                ])
-                if address
-            }
-            if not agent_addresses.intersection(recipients):
-                continue
-            return {
-                "status": "ok",
-                "message": {
-                    "message_id": _message_id(message),
-                    "from": str(message.get("From", "")),
-                    "to": str(message.get("To", "")),
-                    "cc": str(message.get("Cc", "")),
-                    "date": str(message.get("Date", "")),
-                    "subject": str(message.get("Subject", "")),
-                    "body": _body(message),
-                    "raw_path": str(path),
-                },
-            }
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return {"status": "timeout", "message": "No new mail addressed to this agent arrived before the timeout."}
-        time.sleep(min(1.0, remaining))
-
-
-@mcp.tool()
-def acknowledge_reviews(series_id: str, review_ids: list[str]) -> dict[str, Any]:
-    """Mark review messages as seen by the agent, without marking comments fixed."""
-    if not _safe_series_id(series_id):
-        return {"status": "error", "message": "Invalid series_id."}
-    try:
-        manifest, path = _load_manifest(series_id)
-    except ValueError as err:
-        return {"status": "error", "message": str(err)}
-    if manifest is None:
-        return {"status": "error", "message": "Unknown series_id."}
-    requested = {item for item in review_ids if isinstance(item, str)}
-    available = {item["review_id"] for item in _reviews() if item["series_id"] == series_id}
-    unknown = sorted(requested - available)
-    if unknown:
-        return {"status": "error", "message": "Some review IDs do not belong to this series.", "unknown_review_ids": unknown}
-    acknowledged = set(manifest.get("acknowledged_review_ids", []))
-    acknowledged.update(requested)
-    manifest["acknowledged_review_ids"] = sorted(acknowledged)
-    _write_manifest(path, manifest)
-    return {"status": "ok", "series_id": series_id, "acknowledged_review_ids": sorted(requested)}
 
 
 def capture_mail() -> int:
