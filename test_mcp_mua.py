@@ -113,3 +113,19 @@ def test_default_only_review_reply_and_ack_filter(maildir, tmp_path, monkeypatch
     assert "S" not in maildir.get_flags(outbound)
     assert mcp_mua.acknowledge_mail(message_id="<reply@example>")["status"] == "ok"
 
+
+
+def test_parent_enumeration_and_selection_isolation(tmp_path, monkeypatch):
+    parent=tmp_path/"lists"; parent.mkdir()
+    one=mailbox.Maildir(parent/"one",create=True); two=mailbox.Maildir(parent/"two",create=True)
+    add(one,"<one@example>"); add(two,"<two@example>")
+    invalid=parent/"bad"; invalid.mkdir()
+    nested=mailbox.Maildir(invalid/"nested",create=True); add(nested,"<nested@example>")
+    monkeypatch.setattr(mcp_mua,"_maildir",parent)
+    listed=mcp_mua.list_mailboxes()
+    assert [item["name"] for item in listed["mailboxes"]]==["one","two"]
+    assert mcp_mua.read_all_new_mail(include_unmatched=True)["status"]=="error"
+    assert [m["message_id"] for m in mcp_mua.read_all_new_mail(mailbox_name="one",include_unmatched=True)["messages"]]==["<one@example>"]
+    assert mcp_mua.acknowledge_mail(mailbox_name="one",include_unmatched=True,message_id="<two@example>")["status"]=="error"
+    assert mcp_mua.read_all_new_mail(mailbox_name="bad",include_unmatched=True)["status"]=="error"
+    assert mcp_mua.read_all_new_mail(mailbox_name="nested",include_unmatched=True)["status"]=="error"

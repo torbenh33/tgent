@@ -31,12 +31,30 @@ def _visible(messages, include_unmatched=False):
         if thread & known and item["message_id"] not in known: visible.append(item)
     return visible
 
-def _resolve_maildir(maildir: str | None) -> Path:
+def _is_maildir(path: Path) -> bool:
+    return all((path / name).is_dir() for name in ("new", "cur", "tmp"))
+def _resolve_maildir(maildir: str | None, mailbox_name: str | None = None) -> Path:
     path = Path(maildir).expanduser().resolve() if maildir is not None else _maildir
     if path is None: raise ValueError("maildir must be provided or configured with --maildir")
-    if not all((path / name).is_dir() for name in ("new", "cur", "tmp")):
-        raise ValueError("Maildir must already contain new/, cur/, and tmp/")
-    return path
+    if _is_maildir(path):
+        if mailbox_name is not None: raise ValueError("mailbox selection is not valid for a single Maildir")
+        return path
+    if not path.is_dir(): raise ValueError("mailbox parent must be an existing directory")
+    children = {child.name: child for child in path.iterdir() if child.is_dir() and _is_maildir(child)}
+    if mailbox_name is None: raise ValueError("mailbox must select a valid direct child Maildir")
+    if mailbox_name not in children: raise ValueError("unknown or invalid mailbox selection")
+    return children[mailbox_name]
+def _list_mailboxes(maildir: str | None = None) -> list[dict[str, str]]:
+    path = Path(maildir).expanduser().resolve() if maildir is not None else _maildir
+    if path is None: raise ValueError("maildir must be provided or configured with --maildir")
+    if _is_maildir(path): return [{"name":path.name,"path":str(path)}]
+    if not path.is_dir(): raise ValueError("mailbox parent must be an existing directory")
+    return [{"name":child.name,"path":str(child)} for child in sorted(path.iterdir(),key=lambda p:p.name) if child.is_dir() and _is_maildir(child)]
+@mcp.tool()
+def list_mailboxes(maildir: str | None = None) -> dict[str, Any]:
+    """List valid direct-child mailboxes (or the legacy single Maildir)."""
+    try: return {"status":"ok","mailboxes":_list_mailboxes(maildir)}
+    except ValueError as exc: return {"status":"error","message":str(exc)}
 def _locked_maildir(path: Path):
     fd=os.open(path/".mcp-mua.lock", os.O_CREAT|os.O_RDWR, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); return fd
 def _identity(message, raw):
@@ -64,11 +82,11 @@ def _scan(path, include_seen=False):
         except (OSError, KeyError, email.errors.MessageError, ValueError) as exc: malformed.append({"key":key,"error":str(exc)})
     return (messages if include_seen else [item for item in messages if not item["seen"]]),malformed
 @mcp.tool()
-def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0, include_unmatched:bool=False)->dict[str,Any]:
+def read_all_new_mail(maildir: str | None = None, mailbox_name: str | None = None, limit:int=100, offset:int=0, include_unmatched:bool=False)->dict[str,Any]:
     """Read matching review replies; include_unmatched opts into standalone Maildir use."""
     if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=1000: return {"status":"error","message":"limit must be an integer from 1 to 1000"}
     if not isinstance(offset,int) or isinstance(offset,bool) or offset<0: return {"status":"error","message":"offset must be a nonnegative integer"}
-    try: path = _resolve_maildir(maildir)
+    try: path = _resolve_maildir(maildir, mailbox_name)
     except ValueError as exc: return {"status":"error","message":str(exc)}
     fd=_locked_maildir(path)
     try:
@@ -76,11 +94,11 @@ def read_all_new_mail(maildir: str | None = None, limit:int=100, offset:int=0, i
         return {"status":"ok","messages":messages[start:start+limit],"total":len(messages),"offset":offset,"limit":limit,"has_more":start+limit<len(messages),"malformed":malformed}
     finally: os.close(fd)
 @mcp.tool()
-def wait_for_mail(maildir: str | None = None, timeout: float = 30, poll_interval: float = 1, include_unmatched: bool = False)->dict[str,Any]:
+def wait_for_mail(maildir: str | None = None, mailbox_name: str | None = None, timeout: float = 30, poll_interval: float = 1, include_unmatched: bool = False)->dict[str,Any]:
     """Wait for visible mail; timeout defaults to 30s and is capped at 3600s."""
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 3600: return {"status":"error","message":"timeout must be a number from 0 to 3600 seconds"}
     if isinstance(poll_interval, bool) or not isinstance(poll_interval, (int, float)) or not 0.05 <= poll_interval <= 30: return {"status":"error","message":"poll_interval must be a number from 0.05 to 30 seconds"}
-    try: path = _resolve_maildir(maildir)
+    try: path = _resolve_maildir(maildir, mailbox_name)
     except ValueError as exc: return {"status":"error","message":str(exc)}
     deadline = time.monotonic() + timeout
     while True:
@@ -93,12 +111,12 @@ def wait_for_mail(maildir: str | None = None, timeout: float = 30, poll_interval
         if remaining <= 0: return {"status":"timeout","messages":[],"total":0}
         time.sleep(min(poll_interval, remaining))
 
-def acknowledge_mail(maildir: str | None = None, message_id:str="", message_ids:list[str]|None=None, include_unmatched:bool=False)->dict[str,Any]:
+def acknowledge_mail(maildir: str | None = None, mailbox_name: str | None = None, message_id:str="", message_ids:list[str]|None=None, include_unmatched:bool=False)->dict[str,Any]:
     """Mark matching review replies Seen; include_unmatched enables standalone use."""
     requested=list(message_ids) if message_ids is not None else ([message_id] if message_id else [])
     if not requested or any(not isinstance(x,str) or not x for x in requested): return {"status":"error","message":"Provide a message_id or non-empty message_ids"}
     if len(requested)>1000: return {"status":"error","message":"At most 1000 IDs can be acknowledged at once"}
-    try: path = _resolve_maildir(maildir)
+    try: path = _resolve_maildir(maildir, mailbox_name)
     except ValueError as exc: return {"status":"error","message":str(exc)}
     fd=_locked_maildir(path)
     try:
