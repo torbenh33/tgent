@@ -1,14 +1,12 @@
-# Virtual Mailing Lists and public-inbox: Design Proposal
+# Virtual Mailing Lists: Design Proposal
 
-**Status:** proposal only; no runtime behavior is changed here. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior. The mailing-list expander, ledger, moderation, and public-inbox bridge below do not exist in current runtime code.
+**Status:** proposal only; no runtime behavior is changed here. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior. The list expander, subscription store, delivery ledger, and moderation described below are not implemented in current runtime code.
 
 ## Summary and recommendation
 
-Introduce a local list/delivery service with explicit subscriptions and a durable delivery ledger. A submission is one immutable RFC 5322 message; each eligible mailbox gets its own stored copy carrying the same `Message-ID`, `In-Reply-To`, `References`, and content. Delivery state is per recipient, not encoded by rewriting the message. Keep the operator’s review Maildir usable by Mutt, add separate assistant/orchestrator and worker Maildirs, and expose explicit fetch/ack operations to non-human consumers.
+Introduce a local virtual-list delivery service with explicit subscriptions and a durable per-recipient delivery ledger. A submission is one immutable RFC 5322 message; each eligible mailbox gets its own stored copy carrying the same `Message-ID`, `In-Reply-To`, `References`, and content. Delivery state is per recipient, not encoded by rewriting the message. Keep the operator’s review Maildir usable by Mutt, add separately configured assistant/orchestrator and worker Maildirs, and expose explicit fetch/ack operations to non-human consumers.
 
-Treat **public-inbox as an optional archive, thread/index/search interface and interoperability endpoint**, not the MTA, subscription database, delivery queue, or read/ack authority. Its known design is an email mailing-list archive with public web/Atom interfaces and a Git-backed archive format; it can ingest messages from list traffic and offers search/thread browsing. It is not a Maildir delivery agent and its archive presence/read status cannot prove delivery or processing by any recipient. Public-inbox deployments commonly use NNTP and HTTP interfaces; exact enabled protocols, ingestion topology, retention, and access control depend on deployment and must be verified before adoption. Do not assume a public archive is private merely because the source application is local.
-
-Recommendation: first implement a small virtual list expander over existing captured mail and event sources, using stable message identity plus a transactional outbox/recipient ledger. Add a public-inbox bridge only for lists whose archive/search value outweighs operational and privacy costs. This keeps the application’s semantics and local operation independent of a separately deployed archive stack.
+Recommendation: first implement a small virtual list expander over existing captured mail and event sources, using stable message identity plus a transactional outbox/recipient ledger. Keep list delivery local and independent of review-series identity and acknowledgement semantics.
 
 ## Current project baseline
 
@@ -52,27 +50,11 @@ A local list can initially be open to configured local principals, but every sen
 
 Keep event creation/materialization distinct from distribution. Producers (local controller or remote service) create stable event records; a mail adapter renders one canonical message with deterministic Message-ID and threading headers. List subscriptions select recipients, including operator, assistant, and selected workers. A remote event is acknowledged as materialized only after the source event and canonical message are durably recorded locally; each local recipient delivery then has its own ledger state. Remote source acknowledgement must not be confused with recipient processing acknowledgement.
 
-Review PR mail and replies remain associated with their existing series/version and `mcp_tgit_review` acknowledgement mechanism. A list copy may be made for a review list, but do not replace review-series records, patch validation, or reply association with archive search. Keep operator review Maildir and its established behavior intact throughout migration.
-
-## Where public-inbox fits
-
-Public-inbox is well suited to an archive role: immutable message-ID-based message collection, threading, search, web presentation, and export/replication through Git-oriented archive data; the project also provides NNTP and HTTP-facing capabilities in supported configurations. It can make list history discoverable without forcing every consumer to share one Maildir. A bridge can submit each canonical list message once to public-inbox after acceptance, using the original `Message-ID`, and let public-inbox index/thread it. Replays must retain IDs; bridge state should track successful ingestion or tolerate and test duplicate ingestion behavior.
-
-It should **not** be authoritative for current subscriptions, per-recipient delivery, read/unread flags, worker acknowledgement, moderation decisions, or whether an event has been processed. Public-inbox’s archive and search model is not equivalent to per-user mailbox state. Treat archive ingestion as an independent projection from the canonical message/outbox. If archive ingestion fails, recipient deliveries need not fail; retry the archive projection separately. If public-inbox is adopted, verify version-specific ingress mechanisms, duplicate handling, private-list access controls, data deletion/retention expectations, Git replication visibility, and whether NNTP/HTTP endpoints are enabled; these are deployment checks, not assumptions of this proposal.
-
-Interop choices:
-1. **Outbound bridge:** deliver locally, then feed accepted canonical messages to a private/public-inbox instance using its documented ingestion mechanism. Simplest initial integration; archive is downstream.
-2. **SMTP/LMTP bridge:** if a real MTA is later introduced, deliver to list expansion and archive ingestion as separate recipients/transport targets. Do not make public-inbox the SMTP list exploder without validating supported configuration and operational semantics.
-3. **Import existing archive:** an administrative importer can read public-inbox-exported Git/archive data and deduplicate by Message-ID; it must not synthesize recipient acks.
-4. **No bridge:** retain local Maildirs and project search until archive hosting, access control, and maintenance are justified.
-
-The Git-backed archive can provide durable portability and replication, but it is an archive representation, not this project's canonical event ledger or the operator's working Git repository. Keep archive repositories separate from project code and any worker submission refs.
+Review PR mail and replies remain associated with their existing series/version and `mcp_tgit_review` acknowledgement mechanism. A list copy may be made for a review list, but do not replace review-series records, patch validation, or reply association. Keep operator review Maildir and its established behavior intact throughout migration.
 
 ## Options and tradeoffs
 
-**Custom virtual expander (recommended initially):** small footprint, precise local recipient/read/ack semantics, compatibility with existing sendmail capture and Maildir importer, straightforward offline operation. Costs: this project owns subscription, moderation, concurrency, retry, and archive bridge logic; careful tests and state migrations are required.
-
-**Public-inbox-centered list:** mature archive/thread/search and standard-facing interfaces, useful for human-scale public or shared review discussions. It does not by itself supply the desired independent recipient Maildirs and processing acknowledgements. Running and securing it adds services, storage, and integration; using it as system of record conflates archive visibility with delivery state.
+**Custom virtual expander (recommended initially):** small footprint, precise local recipient/read/ack semantics, compatibility with existing sendmail capture and Maildir importer, straightforward offline operation. Costs: this project owns subscription, moderation, concurrency, and retry logic; careful tests and state migrations are required.
 
 **Full MTA/list manager:** standard transport and mature list features may be preferable for external email, bounces, authentication, and larger populations. It introduces SMTP/security/operations and may be disproportionate for local agent mail. Re-evaluate when external transport or broad membership is required; keep a local adapter and ledger API so transport can change.
 
@@ -84,9 +66,8 @@ The Git-backed archive can provide durable portability and replication, but it i
 4. **Lifecycle routing:** route selected stable-ID lifecycle events to subscribed mailboxes. Persist source materialization separately from per-recipient delivery and processing ack. Keep patch-series path unchanged.
 5. **Worker mailboxes and policy:** add worker subscriptions, bounded fetch/ack API, moderation and authorization tests. Never let mail trigger execution automatically.
 6. **Operator cutover by list:** route newly accepted messages to operator Mutt Maildir through the same expander; retain compatibility address and legacy imports. Avoid relocating existing files or changing IDs.
-7. **Optional archive bridge:** pilot a private public-inbox instance with non-sensitive test traffic; validate privacy, ingestion, retries, threading, retention, and restore before enabling selected lists. Archive failures must not block local delivery.
-8. **Retirement:** only after reconciliation and rollback window, retire redundant capture/import paths per list. Keep review importer and review acknowledgment semantics unless separately redesigned.
+7. **Retirement:** only after reconciliation and rollback window, retire redundant capture/import paths per list. Keep review importer and review acknowledgment semantics unless separately redesigned.
 
 ## Open decisions and deployment verification
 
-Choose list address syntax and aliases; subscription administration owner; whether `Reply-To` defaults to author or list; archive privacy/retention; whether read state is Mutt-only or also exposed via API; and the exact policy for moderation. Before public-inbox deployment, verify supported version, local ingestion command/protocol, web/NNTP exposure, authentication, TLS/network boundaries, backup/restore, duplicate behavior, and whether archive data is replicated or publicly accessible. This proposal relies only on the general known archive/thread/search/Git and available NNTP/HTTP capabilities; it does not assert a particular local deployment or configuration.
+Choose list address syntax and aliases; subscription administration owner; whether `Reply-To` defaults to author or list; whether read state is Mutt-only or also exposed via API; and the exact policy for moderation.
