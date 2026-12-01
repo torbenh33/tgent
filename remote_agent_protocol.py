@@ -18,7 +18,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "ensure_project", "ensure_module", "get_submission", "get_project_repository"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "acknowledge_mail_item", "integrate_submission", "ensure_project", "ensure_module", "get_submission", "get_project_repository"})
 
 
 class RemoteProtocolError(ValueError):
@@ -72,6 +72,7 @@ def validate_request(value: object) -> dict[str, object]:
         "list_agents": common,
         "fetch_pending_agent_mail": common,
         "acknowledge_event_mail": common | {"event_id", "message_id"},
+        "acknowledge_mail_item": common | {"item_id"},
         "integrate_submission": common | {"agent_id", "version", "approved"},
         "set_tools": common | {"agent_id", "tools"},
         "agent_tools": common | {"agent_id"},
@@ -122,6 +123,8 @@ def validate_request(value: object) -> dict[str, object]:
         _bounded_int(value.get("version"), "version", 1, 2**31 - 1)
         if value.get("approved") is not True:
             raise RemoteProtocolError("Integration requires explicit approval")
+    elif operation == "acknowledge_mail_item":
+        _validate_id(value.get("item_id"), "item_id")
     elif operation == "acknowledge_event_mail":
         _validate_id(value.get("event_id"), "event_id")
         if not isinstance(value.get("message_id"), str) or len(value["message_id"]) > 998:
@@ -141,7 +144,7 @@ def validate_request(value: object) -> dict[str, object]:
             raise RemoteProtocolError("repo_path must be bounded text")
         if not isinstance(value.get("unacknowledged_only"), bool):
             raise RemoteProtocolError("unacknowledged_only must be boolean")
-    elif operation not in {"list_agents", "stop_agents", "cleanup_agents", "fetch_pending_agent_mail", "acknowledge_event_mail", "integrate_submission", "get_submission"}:
+    elif operation not in {"list_agents", "stop_agents", "cleanup_agents", "fetch_pending_agent_mail", "acknowledge_event_mail", "acknowledge_mail_item", "integrate_submission", "get_submission"}:
         _validate_id(value.get("agent_id"), "agent_id")
         if operation == "nack_patch" and (value["reason"] is not None and (not isinstance(value["reason"], str) or len(value["reason"]) > 4000)):
             raise RemoteProtocolError("reason must be null or a string of at most 4000 characters")

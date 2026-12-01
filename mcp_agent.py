@@ -330,6 +330,7 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
     try:
         pending = await asyncio.to_thread(remote.fetch_pending_agent_mail)
         patches = pending["submissions"]
+        items = pending.get("items", [])
     except Exception as err:
         return {"status": "error", "message": str(err), "agents": []}
     if not patches and not pending["events"]:
@@ -379,6 +380,27 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
             event_results.append({"event_id": event["event_id"], "status": "ok"})
         except Exception as err:
             event_results.append({"event_id": event.get("event_id"), "status": "error", "message": str(err)})
+    for item in items:
+        try:
+            if item.get("kind") == "patch":
+                match = next((patch for patch in patches if patch.get("agent_id") == item.get("agent_id") and patch.get("version") == item.get("version")), None)
+                if match is None or match.get("status") != "ok":
+                    raise RuntimeError("Patch validation/import did not complete successfully")
+            raw = item.get("message")
+            if not isinstance(raw, str):
+                raise ValueError("Remote inbox item has no serialized message")
+            message = email.message_from_bytes(raw.encode("utf-8", "surrogateescape"))
+            paths = review_module.DEFAULT_PATHS
+            if item.get("kind") == "patch":
+                # Patch mbox importer has already validated and materialized this version;
+                # insertion is idempotent by Message-ID in both local destinations.
+                review_module._deliver_messages_to_maildirs([message], paths)
+            else:
+                review_module._deliver_messages_to_maildirs([message], paths)
+            await asyncio.to_thread(remote.acknowledge_mail_item, item["item_id"])
+            event_results.append({"item_id": item["item_id"], "status": "ok"})
+        except Exception as err:
+            event_results.append({"item_id": item.get("item_id"), "status": "error", "message": str(err)})
     failures = any(item.get("status") == "error" for item in results + event_results)
     return {"status": "partial" if failures else "ok", "submissions": results, "events": event_results}
 

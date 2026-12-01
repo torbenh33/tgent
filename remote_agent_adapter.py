@@ -268,7 +268,11 @@ class RemoteAgentAdapter:
         result = self._request("fetch_pending_agent_mail")
         if not isinstance(result.get("submissions"), list) or not isinstance(result.get("events"), list):
             raise RemoteAgentAdapterError("Remote pending agent mail response is invalid")
-        return {"submissions": result["submissions"], "events": result["events"]}
+        return {"submissions": result["submissions"], "events": result["events"], "items": result.get("items", [])}
+
+    def acknowledge_mail_item(self, item_id: str) -> dict[str, object]:
+        """Mark a remote inbox item fetched after durable local import."""
+        return self._request("acknowledge_mail_item", item_id=item_id)
 
     def acknowledge_event_mail(self, event_id: str, message_id: str) -> dict[str, object]:
         """Mark lifecycle mail materialized after successful local Maildir import."""

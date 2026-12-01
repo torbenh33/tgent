@@ -32,6 +32,7 @@ class RemoteAgentConfig:
 
     ssh_host: str
     remote_base_dir: PurePosixPath
+    list_inbox: PurePosixPath | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -52,6 +53,14 @@ class RemoteAgentConfig:
         if normalized == PurePosixPath("/"):
             raise RemoteAgentConfigError("remote_base_dir must not be the filesystem root")
         object.__setattr__(self, "remote_base_dir", normalized)
+        inbox = self.list_inbox if self.list_inbox is not None else normalized / "list-inbox"
+        raw_inbox = os.fspath(inbox)
+        if not isinstance(raw_inbox, str) or not raw_inbox.startswith("/") or "\\x00" in raw_inbox or any(part in {".", ".."} for part in raw_inbox.split("/")):
+            raise RemoteAgentConfigError("list_inbox must be a safe absolute POSIX path")
+        normalized_inbox = PurePosixPath(raw_inbox)
+        if normalized_inbox == PurePosixPath("/") or normalized_inbox == normalized or normalized_inbox == normalized / "snapshots" or normalized / "snapshots" in normalized_inbox.parents:
+            raise RemoteAgentConfigError("list_inbox must be separate from agent snapshots")
+        object.__setattr__(self, "list_inbox", normalized_inbox)
 
     @property
     def project_root_dir(self) -> PurePosixPath:
@@ -95,10 +104,8 @@ def load_remote_agent_config(
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise RemoteAgentConfigError(f"Cannot read remote agent config {config_path}: {err}") from err
 
-    if not isinstance(data, dict) or set(data) != {"ssh_host", "remote_base_dir"}:
-        raise RemoteAgentConfigError(
-            "Remote agent config must contain exactly 'ssh_host' and 'remote_base_dir'"
-        )
-    if not isinstance(data["ssh_host"], str) or not isinstance(data["remote_base_dir"], str):
-        raise RemoteAgentConfigError("ssh_host and remote_base_dir must be strings")
-    return RemoteAgentConfig(data["ssh_host"], PurePosixPath(data["remote_base_dir"]))
+    if not isinstance(data, dict) or set(data) - {"ssh_host", "remote_base_dir", "list_inbox"} or not {"ssh_host", "remote_base_dir"} <= set(data):
+        raise RemoteAgentConfigError("Remote agent config requires ssh_host and remote_base_dir; optional list_inbox is supported")
+    if not isinstance(data["ssh_host"], str) or not isinstance(data["remote_base_dir"], str) or ("list_inbox" in data and not isinstance(data["list_inbox"], str)):
+        raise RemoteAgentConfigError("ssh_host, remote_base_dir, and optional list_inbox must be strings")
+    return RemoteAgentConfig(data["ssh_host"], PurePosixPath(data["remote_base_dir"]), PurePosixPath(data["list_inbox"]) if "list_inbox" in data else None)

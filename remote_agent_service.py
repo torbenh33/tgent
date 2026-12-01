@@ -11,6 +11,7 @@ import json
 import mailbox
 import hashlib
 import email.message
+import email.policy
 import email.utils
 import logging
 import os
@@ -44,6 +45,19 @@ def _bounded_event_text(value: object, limit: int) -> str:
     """Normalize untrusted event text for durable metadata and plain-text mail."""
     text = str(value).replace("\\r", " ").replace("\\x00", "")
     return text if len(text) <= limit else text[:limit] + "\\n[truncated]"
+
+
+def mbox_messages(raw: bytes) -> list[bytes]:
+    """Split an mbox into message bytes while retaining headers and body."""
+    import tempfile
+    with tempfile.NamedTemporaryFile() as handle:
+        handle.write(raw)
+        handle.flush()
+        box = mailbox.mbox(handle.name)
+        try:
+            return [message.as_bytes(policy=email.policy.default) for message in box]
+        finally:
+            box.close()
 
 
 def _json_line(value: object) -> bytes:
@@ -108,6 +122,7 @@ class RemoteAgentService:
             config.logs_dir,
             config.uploads_dir,
             config.project_root_dir,
+            config.list_inbox,
         ):
             _managed_directory(Path(str(configured)))
         self.runtime_manifest = _selected_runtime(config)
@@ -147,6 +162,7 @@ class RemoteAgentService:
                 "submit_patch": self._submit_patch_protocol,
                 "fetch_pending_agent_mail": self._fetch_pending_agent_mail,
                 "acknowledge_event_mail": self._acknowledge_event_mail,
+                "acknowledge_mail_item": self._acknowledge_mail_item,
                 "integrate_submission": self._integrate_submission,
                 "get_submission": self._get_submission,
                 "get_project_repository": self._get_project_repository,
@@ -442,6 +458,25 @@ class RemoteAgentService:
         path.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
         return {"event_id": event_id, "materialized": True}
 
+    def _acknowledge_mail_item(self, request):
+        key = request["item_id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", key):
+            raise RemoteProtocolError("Invalid mail item identity")
+        root = Path(str(self.config.list_inbox))
+        _managed_directory(root)
+        for folder in ("cur", "new", "tmp"):
+            (root / folder).mkdir(mode=0o700, exist_ok=True)
+        box = mailbox.Maildir(root, create=True)
+        try:
+            if key not in box:
+                raise RuntimeError("Remote list inbox item is unavailable")
+            item = box.get_message(key)
+            item.add_flag("S")
+            box[key] = item
+            return {"item_id": key, "acknowledged": True}
+        finally:
+            box.close()
+
     async def _continue(self, request):
         agent_id = request["agent_id"]
         messages = [dict(message) for message in request["messages"]]
@@ -706,7 +741,7 @@ class RemoteAgentService:
         return {"agent_id": agent_id, "submitted_head": head, "base_commit": base, "cover_letter_message": cover, "derived_from": metadata.get("derived_from", []), "submission_id": submission_id, "ref": ref, "state": registered.get("state"), "mbox": raw.decode("utf-8", "surrogateescape")}
 
     async def _fetch_pending_agent_mail(self, request):
-        """Return serialized submission and lifecycle messages for local Maildir import."""
+        """Persist canonical messages in the remote inbox, then return unseen items."""
         submissions = []
         metadata_dir = Path(str(self.config.state_dir)) / "submissions"
         entries = []
@@ -818,7 +853,52 @@ class RemoteAgentService:
                 except Exception as err:
                     events.append({"event_id": event_path.stem, "error": str(err)})
         events.sort(key=lambda item: item.get("event_time", ""))
-        return {"submissions": submissions, "events": events}
+        root = Path(str(getattr(self.config, "list_inbox", Path(str(self.config.state_dir).rsplit("/", 1)[0]) / "list-inbox")))
+        _managed_directory(root)
+        for folder in ("cur", "new", "tmp"):
+            (root / folder).mkdir(mode=0o700, exist_ok=True)
+        box = mailbox.Maildir(root, create=True)
+        try:
+            candidates = []
+            for event in events:
+                if "message" in event:
+                    candidates.append((f"event-{event['event_id']}", event["message"].encode("utf-8", "surrogateescape")))
+            for submission in submissions:
+                if isinstance(submission.get("mbox"), str):
+                    for index, message in enumerate(mbox_messages(submission["mbox"].encode("utf-8", "surrogateescape"))):
+                        candidates.append((f"patch-{submission['agent_id']}-{submission['version']}-{index}", message))
+            existing = set(box.keys())
+            for item_id, raw_message in candidates:
+                if item_id not in existing:
+                    stored_key = box.add(raw_message)
+                    if stored_key != item_id:
+                        box.remove(stored_key)
+                        box.add(raw_message)
+                    existing.add(item_id)
+                else:
+                    stored = box.get_bytes(item_id)
+                    if stored != raw_message:
+                        raise RuntimeError(f"Remote inbox item identity collision: {item_id}")
+            durable = []
+            for item_id in box.keys():
+                if item_id.startswith(("event-", "patch-")) and "S" not in box.get_flags(item_id):
+                    durable.append({"item_id": item_id, "message": box.get_bytes(item_id).decode("utf-8", "surrogateescape")})
+        finally:
+            box.close()
+        event_by_id = {event.get("event_id"): event for event in events}
+        submission_by_id = {(str(item.get("agent_id")), int(item.get("version", 1))): item for item in submissions if isinstance(item.get("agent_id"), str)}
+        for item in durable:
+            parts = item["item_id"].split("-")
+            if parts[0] == "event":
+                item["kind"] = "event"
+                item["event_id"] = parts[1]
+            else:
+                item["kind"] = "patch"
+                match = re.fullmatch(r"patch-(.+)-([1-9][0-9]*)-[0-9]+", item["item_id"])
+                if match:
+                    item["agent_id"] = match.group(1)
+                    item["version"] = int(match.group(2))
+        return {"submissions": submissions, "events": events, "items": durable}
 
     async def _dispatch(self, message: object) -> dict[str, object]:
         request_id = message.get("request_id") if isinstance(message, dict) else None
