@@ -1,6 +1,6 @@
 # Virtual Mailing Lists: Design Proposal
 
-**Status:** Phase 1 implemented narrowly: newly routed remote lifecycle messages and accepted remote patch messages are materialized in one configured list-inbox Maildir and copied idempotently to the operator delivery Maildir. There is no subscription store, durable delivery ledger, multi-Maildir MUA support, per-agent delivery, or MUA exposure to agents. This builds on `docs/design/internal-agent-mail-workflow.md` and current review-Maildir behavior.
+**Status:** Phases 1–3 are implemented; a minimal local-only Phase 5 core is implemented in `virtual_list.py`. It reads configured list Maildirs, uses personality settings as local subscription authority, persists a SQLite delivery ledger/tombstones, and delivers through a host-side callback to managed agent Maildirs. There is no remote subscription replication/transport or distributed freshness mechanism. Remote fanout is not supported and must fail closed. Phase 4 remains independently responsible for list-only materialization.
 
 ## Summary and recommendation
 
@@ -75,6 +75,14 @@ Phase 2 plan/tests: verify enumeration includes valid direct children and exclud
 5. **Worker mailboxes and policy:** add worker subscriptions, bounded fetch/ack API, moderation and authorization tests. Never let mail trigger execution automatically.
 6. **Operator cutover by list:** route newly accepted lifecycle messages and patches through the list inbox and deliver the operator copy to `~/.local/state/tgit-review/incoming`, designated as the operator recipient’s delivery Maildir. The operator review Maildir is no longer the shared materialization destination for these messages; the list inbox and per-recipient delivery Maildirs are the virtual-list structure. Preserve existing message IDs and review-series identities where applicable, and plan any file relocation explicitly.
 7. **Retirement:** only after reconciliation and rollback window, retire redundant capture/import paths per list. Preserve remote patch import and the minimum series/revision provenance it requires until those responsibilities are deliberately migrated; the retired review-query and review-acknowledgement APIs are not part of the virtual-list delivery ledger.
+
+## Phase 5 local-only implementation boundary
+
+`agent_project.py::load_project_config` accepts `personality_settings.NAME.subscriptions` as an array of list IDs; this is operator/project configuration, not worker self-service. `AgentController` snapshots the selected personality’s subscriptions when creating the host-managed agent mailbox, and `virtual_list.py::VirtualListLedger` records versioned membership and removal tombstones in `virtual-list.sqlite3`. `fanout_maildir` consumes only an explicitly configured local Maildir; recipients are selected from the ledger, never from `To`/`Cc`. The caller supplies the host-owned delivery callback; `AgentController.deliver_agent_mail` validates agent ID and canonical Message-ID, selects only its managed mailbox, and idempotently inserts a copy.
+
+The ledger’s revision confirmation is a local authority check only: it proves that the stored local config revision is the one requested, not that a remote host is current. No network transport or authoritative remote watermark exists. Therefore do not use this core to fan out on remote hosts. Remote work requires an authenticated publisher/replica API with ordered revisions, snapshot/watermark confirmation, tombstone delivery, and message transport; until then remote fanout must defer with no delivery. The configured inbox, ledger, and controller callback are separate API seams; Phase 4 does not call fanout.
+
+A failed recipient delivery is recorded as `error` and retried independently. Removal/unsubscription tombstones cancel pending/error intents; delivered copies and ledger entries are retained. Delivery is idempotent by `(list_id, message_id, recipient_id)` and the controller callback also checks the managed Maildir for the Message-ID. This is a minimal local ledger, not a transactional filesystem/database transaction; crash recovery around insertion relies on the callback’s Message-ID deduplication. Configure a stable durable list inbox and only run the pump after the materializer has completed a message.
 
 ## Open decisions and deployment verification
 
