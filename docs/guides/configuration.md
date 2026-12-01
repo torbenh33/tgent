@@ -95,10 +95,14 @@ api_key = "REPLACE_WITH_YOUR_SECRET"
 model = "your-model-name"
 api = "chat.completions"
 reasoning_effort = "low"
+# Retain acknowledged remote list-inbox items for this many days (default: 30).
+list_inbox_retention_days = 30
 
 [chat_completions]
 # Optional provider-specific settings may go here.
 ```
+
+The optional `[settings].list_inbox_retention_days` controls retention of acknowledged items in the remote list-inbox spool (default 30; negative values disable deletion). It is read from the same main TOML selected by `TGIT_AGENT_LLM_CONFIG`, defaulting to `config.toml`. The environment variable `TGIT_AGENT_LIST_INBOX_RETENTION_DAYS` is not supported; configure this value in TOML.
 
 The repository's `config.ini` is a legacy INI-format example, not the format loaded by `LLMClient`. Use TOML for the running agent; do not assume INI is interchangeable. Keep credentials out of source control and deployment logs.
 
@@ -149,6 +153,17 @@ reasoning_effort = "low"
 ```
 
 Use a real secret only in a private remote-side file or suitable secret-management mechanism; never put it in `remote-agent.toml`, MCPHub JSON, the repository, or docs. Restrict access (for example, mode `600`) and ensure the service account can read it. For a self-hosted endpoint use its reachable URL and the credential it requires. Do not add API/key fields to `remote-agent.toml`; its strict schema rejects extras. Model credentials belong to the model-client config on the host making model calls.
+
+## Environment-variable inventory
+
+The codebase uses environment variables for several distinct purposes. This inventory is a classification, not a migration plan:
+
+- **Good candidates for TOML options:** behavior/policy defaults such as `TGIT_AGENT_MAX_MODEL_CALLS`, `TGIT_AGENT_MAX_RUNTIME_SECONDS`, and `TGIT_AGENT_MAIL_PUMP_INTERVAL`; review presentation defaults such as `TGIT_REVIEW_REPLY_TO`. Their TOML placement should be considered with the owning subsystem before migration. Retention is already TOML-only: `[settings].list_inbox_retention_days`; `TGIT_AGENT_LIST_INBOX_RETENTION_DAYS` is unsupported.
+- **Paths / deployment selection:** `TGIT_AGENT_LLM_CONFIG`, `TGIT_AGENT_STATE_DIR`, `TGIT_AGENT_SNAPSHOT_DIR`, `TGIT_REVIEW_STATE_DIR`, `TGIT_REVIEW_MAILDIR`, `TGIT_REVIEW_LIST_INBOX`, `XDG_STATE_HOME`, and `TGIT_AGENT_REMOTE`. These select files, storage roots, or deployment mode and are naturally supplied by the launcher/service environment; some could have TOML equivalents but require precedence and lifecycle design.
+- **Runtime plumbing / secrets / process context:** `PATH`, `HOME`, `USER`, `AGENT_CONTROLLER_SOCKET`, `AGENT_ID`, `AGENT_BASE_COMMIT`, `AGENT_SYSTEM_PROMPT`, `AGENT_PROJECT_GUIDANCE`, `TGIT_INTERACTIVE_SOCKET`, `TGIT_REVIEW_EDITOR`, and `TGIT_INTERACTIVE_TIMEOUT_S`. These are inherited process context, authenticated IPC wiring, or local executable/runtime overrides; TOML would be inappropriate for several and unsafe for credentials or caller-specific values.
+- **Specialized runtime controls:** `TGIT_AGENT_DEFAULT_TOOLS` selects an allowlist, while test-only `PATH` changes are harness behavior. Keep security-sensitive tool authorization in trusted controller configuration; do not make worker-provided environment values authoritative.
+
+Several environment variables are read only by compatibility/deployment adapters; before moving any of them, check all consumers and precedence. This inventory deliberately does not migrate unrelated settings.
 
 ## Mutt review configuration (`.muttrc`)
 

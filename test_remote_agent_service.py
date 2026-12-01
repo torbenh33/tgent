@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from agent_sandbox import RuntimeManifest, SandboxRuntimeLayout, write_runtime_manifest
 from remote_agent_config import RemoteAgentConfig
-from remote_agent_service import RemoteAgentService, _selected_runtime
+from remote_agent_service import RemoteAgentService, _selected_runtime, _list_inbox_retention_days
 
 
 def test_selects_latest_complete_runtime_manifest(tmp_path: Path) -> None:
@@ -493,6 +493,13 @@ def test_get_submission_exposes_durable_commit_id_as_submitted_head(tmp_path):
     assert result["commit_id"] == head
     assert result["submitted_head"] == head
 
+
+def test_list_inbox_retention_loads_toml_setting_and_default(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text("[settings]\nlist_inbox_retention_days = 12\n")
+    assert _list_inbox_retention_days(config) == 12
+    config.write_text("[settings]\n")
+    assert _list_inbox_retention_days(config) == 30
 
 def test_list_inbox_retention_removes_only_expired_seen_cur_files(tmp_path):
     import os

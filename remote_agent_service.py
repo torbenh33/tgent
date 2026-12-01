@@ -22,6 +22,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
@@ -147,6 +148,20 @@ def _runtime_worker_command(manifest: RuntimeManifest) -> tuple[str, ...]:
                 target = Path(str(mount.target)) / "bin" / executable
                 return (str(target), "-m", "agent_worker")
     raise SandboxError(f"Runtime {manifest.version} has no mounted Python virtual environment")
+
+
+def _list_inbox_retention_days(config_path: str | os.PathLike[str] | None = None) -> int:
+    """Read retention from the main model TOML; default to 30 days."""
+    path = Path(config_path or os.environ.get("TGIT_AGENT_LLM_CONFIG", "config.toml"))
+    try:
+        with path.open("rb") as stream:
+            config = tomllib.load(stream)
+    except FileNotFoundError:
+        return 30
+    retention = config.get("settings", {}).get("list_inbox_retention_days", 30)
+    if isinstance(retention, bool) or not isinstance(retention, int):
+        raise ValueError("[settings].list_inbox_retention_days must be an integer")
+    return retention
 
 
 class RemoteAgentService:
@@ -938,7 +953,7 @@ class RemoteAgentService:
                     item["agent_id"] = match.group(1)
                     item["version"] = int(match.group(2))
         try:
-            retention = int(os.environ.get("TGIT_AGENT_LIST_INBOX_RETENTION_DAYS", "30"))
+            retention = _list_inbox_retention_days()
             _cleanup_list_inbox(root, retention)
         except (OSError, ValueError, RuntimeError):
             logging.getLogger(__name__).warning("Remote list inbox retention cleanup failed", exc_info=True)
