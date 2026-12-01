@@ -223,6 +223,12 @@ Treat mail, attachments, model output, child summaries, and fetched repository c
 6. **Maintainer pilot:** enable internal planning/status and narrow specialist delegation on a test project/list; require operator approval for list replies and all Git integration beyond patch submission. Test malicious mail/tool output, recipient escalation, prompt injection, approval-content changes, and audit completeness.
 7. **Remote/list rollout:** only after stable identity, ledger, and recovery tests, add remote batch source materialization and selected list fan-out; keep source ack distinct from recipient ack. Retire legacy paths only after reconciliation and rollback window.
 
+### Phase 3: per-agent mailbox foundation (implemented)
+
+Each local agent receives an empty valid Maildir at `<TGIT_AGENT_STATE_DIR>/mailboxes/<agent_id>` (default state root follows the controller's XDG state convention). This host-managed directory is outside the agent snapshot/workdir and sandbox. The recipient identity is the controller-generated stable agent ID; mailbox selection is not a caller-provided path or ID. Maildir directories are private (0700). Creation is rolled back if agent startup fails, and reaping removes the mailbox only after validating its managed path and Maildir structure; unexpected/symlink paths are refused.
+
+The worker receives only `read_agent_mail` and `acknowledge_agent_mail`, relayed through its authenticated per-agent controller socket. The controller binds each RPC to the socket's registered agent ID. Read returns only that mailbox's unacknowledged mail; acknowledgement marks selected messages Seen. There is no inbox listing, cross-agent selection, send operation, subscription management, or fan-out. Future subscriptions are controlled by agent personality configuration, not agent self-service; outbound delivery belongs to a separate future `mcp_mta`.
+
 ## Remaining questions
 
 1. What exact syntax/escaping should be used for `agent_id` and `event_id` in the `Message-ID`, and should a parser validate against a locally known message as well as parse the ID?

@@ -12,6 +12,7 @@ import hashlib
 import importlib.metadata
 import json
 import logging
+import mailbox
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ import inspect
 import subprocess
 import sys
 import time
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -374,13 +376,30 @@ class AgentController:
         seeded = set(self.default_tool_modules)
         self._tool_allowlists[agent_id] = seeded
         destination = self.snapshot_root / agent_id
+        mailbox_root = Path(self.store.state_root) / "mailboxes"
+        mailbox_path = mailbox_root / agent_id
         state = "starting"
         snapshot: ProjectSnapshot | None = None
         ipc: AgentControlServer | None = None
         process: asyncio.subprocess.Process | None = None
         worker_log = None
         created = False
+        mailbox_created = False
         try:
+            mailbox_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if mailbox_root.is_symlink() or not mailbox_root.is_dir():
+                raise AgentControllerError("Managed mailbox root must not be a symlink")
+            os.chmod(mailbox_root, 0o700)
+            mailbox_path.mkdir(mode=0o700)
+            mailbox_created = True
+            box = mailbox.Maildir(str(mailbox_path), create=True)
+            box.close()
+            for name in ("new", "cur", "tmp"):
+                (mailbox_path / name).mkdir(mode=0o700)
+            for child in mailbox_path.iterdir():
+                if child.is_symlink() or not child.is_dir():
+                    raise AgentControllerError("Managed mailbox contains an unexpected entry")
+                os.chmod(child, 0o700)
             mirror = Path(_mirror_path).resolve(strict=True) if _mirror_path is not None else None
             if mirror is not None and _base_commit is not None:
                 snapshot = create_project_snapshot_from_mirror(
@@ -427,6 +446,7 @@ class AgentController:
                 "max_runtime_seconds": min(requested_runtime, self.max_runtime_seconds),
                 "runtime_used_seconds": 0.0,
                 "socket_path": str(socket_path),
+                "mailbox_path": str(mailbox_path),
                 "worker_log": str(self.log_root / f"{agent_id}.log"),
                 "parent_agent_id": None,
                 "model": model,
@@ -444,6 +464,8 @@ class AgentController:
                 "patch.submit": self._handler(agent_id, self._submit_patch),
                 "agent.await_command": self._handler(agent_id, self._await_command),
                 "agent.ask_operator": self._handler(agent_id, self._ask_operator),
+                "agent.mail.read": self._handler(agent_id, self._mail_read),
+                "agent.mail.ack": self._handler(agent_id, self._mail_ack),
                 "agent.tools.get": self._handler(agent_id, self._get_tool_allowlist),
                 "agent.tools.report": self._handler(agent_id, self._report_tool_catalog),
             }
@@ -513,6 +535,11 @@ class AgentController:
                     remove_project_snapshot(snapshot)
                 except SnapshotError:
                     pass
+            if mailbox_created:
+                try:
+                    self._remove_agent_mailbox(agent_id)
+                except (OSError, AgentControllerError):
+                    pass
             if created:
                 self._tool_allowlists.pop(agent_id, None)
                 self._tool_catalogs.pop(agent_id, None)
@@ -521,6 +548,45 @@ class AgentController:
                 except AgentStoreError:
                     pass
             raise AgentControllerError(f"Could not start agent: {err}") from err
+
+    def _agent_mailbox(self, agent_id: str) -> Path:
+        root = Path(self.store.state_root) / "mailboxes"
+        path = root / agent_id
+        if root.is_symlink() or path.is_symlink() or not path.is_relative_to(root):
+            raise AgentControllerError("Unsafe managed mailbox path")
+        if not all((path / name).is_dir() and not (path / name).is_symlink() for name in ("new", "cur", "tmp")):
+            raise AgentControllerError("Agent mailbox is missing or invalid")
+        return path
+
+    async def _mail_read(self, agent_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        if set(params) - {"limit", "offset"}:
+            raise AgentControllerError("Mailbox read accepts only limit and offset")
+        from mcp_mua import _scan
+        messages, malformed = _scan(self._agent_mailbox(agent_id))
+        limit = params.get("limit", 100); offset = params.get("offset", 0)
+        if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:
+            raise AgentControllerError("Invalid mailbox pagination")
+        return {"messages": messages[offset:offset + limit], "total": len(messages), "offset": offset, "limit": limit, "malformed": malformed}
+
+    async def _mail_ack(self, agent_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        if set(params) != {"message_ids"} or not isinstance(params["message_ids"], list) or not params["message_ids"] or len(params["message_ids"]) > 1000:
+            raise AgentControllerError("message_ids must be a non-empty list of at most 1000 IDs")
+        from mcp_mua import _ack_path
+        return _ack_path(self._agent_mailbox(agent_id), params["message_ids"])
+
+    def _remove_agent_mailbox(self, agent_id: str) -> None:
+        state_root = getattr(self.store, "state_root", None)
+        if state_root is None:
+            return
+        root = Path(state_root) / "mailboxes"
+        path = root / agent_id
+        if root.is_symlink() or path.is_symlink() or not path.is_relative_to(root):
+            raise AgentControllerError("Unsafe mailbox cleanup path")
+        if not path.exists():
+            return
+        if set(item.name for item in path.iterdir()) != {"new", "cur", "tmp"} or not all((path / name).is_dir() and not (path / name).is_symlink() for name in ("new", "cur", "tmp")):
+            raise AgentControllerError("Refusing cleanup of unexpected mailbox path")
+        shutil.rmtree(path)
 
     def _handler(self, agent_id: str, callback: Callable[..., Any]) -> Callable[[dict[str, Any]], Awaitable[Any]]:
         async def dispatch(params: dict[str, Any]) -> Any:
@@ -1188,6 +1254,7 @@ class AgentController:
         if not snapshot_path.is_relative_to(self.snapshot_root):
             raise AgentControllerError("Recorded snapshot path is outside managed snapshot root")
         remove_project_snapshot(snapshot_path)
+        self._remove_agent_mailbox(agent_id)
         if runtime is not None:
             self._runtimes.pop(agent_id, None)
         self.store.remove(agent_id)

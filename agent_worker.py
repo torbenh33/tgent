@@ -30,6 +30,8 @@ MAX_CHILD_MODEL_CALLS = 12
 MAX_CHILD_TASK_CHARS = 20_000
 
 TOOLS: list[dict[str, Any]] = [
+    {"type":"function","function":{"name":"read_agent_mail","description":"Read this agent's unacknowledged mailbox messages.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":1000},"offset":{"type":"integer","minimum":0}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"acknowledge_agent_mail","description":"Acknowledge messages in this agent's mailbox by message ID.","parameters":{"type":"object","properties":{"message_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":1000}},"required":["message_ids"],"additionalProperties":False}}},
     {"type": "function", "function": {"name": "ask_operator", "description": "Ask the operator a question and wait for their response. The operator can find your question in agent status and respond with continue_agent.", "parameters": {"type": "object", "properties": {"message": {"type": "string", "minLength": 1}}, "required": ["message"], "additionalProperties": False}}},
     {"type": "function", "function": {"name": "delegate_context_task", "description": "Run a bounded one-level task against a conversation snapshot; returns text without changing parent history.", "parameters": {"type": "object", "properties": {"task": {"type": "string", "minLength": 1, "maxLength": MAX_CHILD_TASK_CHARS}}, "required": ["task"], "additionalProperties": False}}},
     {
@@ -591,6 +593,10 @@ class AgentWorker:
         raise WorkerError(f"Child exceeded {MAX_CHILD_MODEL_CALLS} model calls")
 
     async def _execute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "read_agent_mail":
+            return await self.client.request("agent.mail.read", {k:v for k,v in arguments.items() if k in {"limit", "offset"}})
+        if name == "acknowledge_agent_mail":
+            return await self.client.request("agent.mail.ack", arguments)
         if name == "ask_operator":
             message = arguments.get("message")
             if not isinstance(message, str) or not message.strip():

@@ -14,6 +14,37 @@ def add(box, mid, subject="test"):
 
 def listing(**kwargs): return mcp_mua.read_all_new_mail(include_unmatched=True, **kwargs)
 
+def test_agent_mailbox_lifecycle_and_isolation(tmp_path):
+    from agent_controller import AgentController
+    controller = object.__new__(AgentController)
+    controller.store = type("Store", (), {"state_root": tmp_path})()
+    root = tmp_path / "mailboxes"
+    root.mkdir(mode=0o700)
+    for aid in ("agent-one", "agent-two"):
+        path = root / aid
+        path.mkdir(mode=0o700)
+        mailbox.Maildir(str(path), create=True).close()
+        for name in ("new", "cur", "tmp"): (path / name).mkdir(mode=0o700)
+        for sub in path.iterdir(): sub.chmod(0o700)
+    one = controller._agent_mailbox("agent-one")
+    two = controller._agent_mailbox("agent-two")
+    add(mailbox.Maildir(str(one), create=False), "<one@example>")
+    assert [m["message_id"] for m in __import__("mcp_mua")._scan(one)[0]] == ["<one@example>"]
+    assert __import__("mcp_mua")._scan(two)[0] == []
+    controller._remove_agent_mailbox("agent-one")
+    assert not one.exists()
+    assert two.exists()
+
+def test_agent_mailbox_refuses_symlink_cleanup(tmp_path):
+    from agent_controller import AgentController, AgentControllerError
+    controller = object.__new__(AgentController)
+    controller.store = type("Store", (), {"state_root": tmp_path})()
+    root = tmp_path / "mailboxes"; root.mkdir()
+    target = tmp_path / "target"; target.mkdir()
+    (root / "agent-one").symlink_to(target)
+    with pytest.raises(AgentControllerError): controller._remove_agent_mailbox("agent-one")
+    assert target.exists()
+
 def test_wait_for_mail_immediate_timeout_and_validation(maildir):
     add(maildir, "<waiting@example>")
     result = mcp_mua.wait_for_mail(include_unmatched=True, timeout=0)

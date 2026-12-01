@@ -60,6 +60,21 @@ def _locked_maildir(path: Path):
 def _identity(message, raw):
     value=str(message.get("Message-ID", "")).strip()
     return value if _ID_RE.fullmatch(value) else "sha256:"+hashlib.sha256(raw).hexdigest()
+def _ack_path(path: Path, requested: list[str], include_unmatched: bool = True) -> dict[str, Any]:
+    fd = _locked_maildir(path)
+    try:
+        messages, _ = _scan(path, include_seen=True)
+        messages = _visible(messages, include_unmatched)
+        by_id = {}
+        for item in messages: by_id.setdefault(item["message_id"], []).append(item)
+        unknown = sorted(set(requested) - by_id.keys())
+        if unknown: return {"status":"error","message":"Unknown or already acknowledged message IDs","unknown_message_ids":unknown,"acknowledged_message_ids":[]}
+        box = mailbox.Maildir(str(path), create=False)
+        for mid in requested:
+            for item in by_id[mid]:
+                if not item["seen"]: box.set_flags(item["maildir_key"], "S")
+        return {"status":"ok","acknowledged_message_ids":requested}
+    finally: os.close(fd)
 def _body(message):
     parts=message.walk() if message.is_multipart() else [message]; bodies=[]
     for part in parts:
@@ -118,18 +133,7 @@ def acknowledge_mail(maildir: str | None = None, mailbox_name: str | None = None
     if len(requested)>1000: return {"status":"error","message":"At most 1000 IDs can be acknowledged at once"}
     try: path = _resolve_maildir(maildir, mailbox_name)
     except ValueError as exc: return {"status":"error","message":str(exc)}
-    fd=_locked_maildir(path)
-    try:
-        messages,_=_scan(path, include_seen=True); messages=_visible(messages, include_unmatched); by_id={}
-        for item in messages: by_id.setdefault(item["message_id"],[]).append(item)
-        requested=list(dict.fromkeys(requested)); unknown=sorted(set(requested)-by_id.keys())
-        if unknown: return {"status":"error","message":"Unknown or already acknowledged message IDs","unknown_message_ids":unknown,"acknowledged_message_ids":[]}
-        box=mailbox.Maildir(str(path),create=False)
-        for mid in requested:
-            for item in by_id[mid]:
-                if not item["seen"]: box.set_flags(item["maildir_key"],"S")
-        return {"status":"ok","acknowledged_message_ids":requested}
-    finally: os.close(fd)
+    return _ack_path(path, requested, include_unmatched)
 def main():
     parser=argparse.ArgumentParser(description=__doc__); parser.add_argument("--maildir",help="Default existing Maildir path (can be overridden per tool call)"); args=parser.parse_args()
     global _maildir
