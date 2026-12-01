@@ -616,11 +616,17 @@ class AgentController:
         message["Subject"] = subject
         message.set_content(body)
         root = Path(getattr(self, "list_inbox_path", Path(os.environ.get("TGIT_REVIEW_LIST_INBOX") or Path(self.store.state_root) / "tgit-review" / "list-inbox")))
-        path = root
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        path = self._agent_mailbox(agent_id) if own_agent else root
+        if own_agent:
+            if path.is_symlink() or not path.resolve().is_relative_to((Path(self.store.state_root) / "mailboxes").resolve()):
+                raise AgentControllerError("Unsafe main-agent mailbox destination")
+        elif path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
             raise AgentControllerError("Unsafe list inbox destination")
         for name in ("new", "cur", "tmp"):
             (path / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.is_symlink():
+            raise AgentControllerError("Unsafe list inbox root")
         lock_fd = os.open(root / ".mcp-mta.lock", os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         box = mailbox.Maildir(str(path), create=True)

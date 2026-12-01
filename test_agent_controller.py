@@ -68,7 +68,11 @@ async def test_agent_mail_send_authorization_routing_and_idempotency(tmp_path):
     class Store:
         state_root = tmp_path / "state"
     controller.store = Store()
-    own = controller._agent_mailbox = lambda _agent: tmp_path / "own"
+    mailbox_path = tmp_path / "state" / "mailboxes" / "main"
+    (mailbox_path / "new").mkdir(parents=True)
+    (mailbox_path / "cur").mkdir()
+    (mailbox_path / "tmp").mkdir()
+    controller._agent_mailbox = lambda _agent: mailbox_path
     result = await controller._mail_send("worker-a", {"destination":"dev", "subject":"Hi", "body":"body", "to":"other@local", "cc":"cc@local"})
     assert result["duplicate"] is False
     again = await controller._mail_send("worker-a", {"destination":"dev", "subject":"Hi", "body":"body", "to":"other@local"})
@@ -78,7 +82,7 @@ async def test_agent_mail_send_authorization_routing_and_idempotency(tmp_path):
         await controller._mail_send("worker-b", {"destination":"dev", "subject":"x", "body":"x", "to":"main@local"})
     own_result = await controller._mail_send("main", {"destination":"main@local", "subject":"x", "body":"x"})
     assert own_result["destination"] == "main@local"
-    assert len(list((tmp_path / "own" / "new").iterdir())) == 1
+    assert len(list((mailbox_path / "new").iterdir())) == 1
 
 
 @pytest.mark.anyio
