@@ -1,6 +1,6 @@
 # Virtual Mailing Lists: Design Proposal
 
-**Status:** Phases 1–3 are implemented; a minimal local-only Phase 5 core is implemented in `virtual_list.py`. It reads configured list Maildirs, uses personality settings as local subscription authority, persists a SQLite delivery ledger/tombstones, and delivers through a host-side callback to managed agent Maildirs. There is no remote subscription replication/transport or distributed freshness mechanism. Remote fanout is not supported and must fail closed. Phase 4 remains independently responsible for list-only materialization.
+**Status:** Phases 1–3 are implemented; a minimal local-only Phase 5 core is implemented in `virtual_list.py`. It reads configured list Maildirs, uses personality settings as local subscription authority, persists a SQLite delivery ledger/tombstones, and delivers through a host-side callback to managed agent Maildirs. There is no remote subscription replication/transport or distributed freshness mechanism. Remote fanout is not supported and must fail closed. Phase 4 remains independently responsible for list-only materialization. The remote configured list-inbox spool now retains acknowledged (`cur/` with `S`) items for 30 days by default (`TGIT_AGENT_LIST_INBOX_RETENTION_DAYS` overrides the day count) and then best-effort removes them; unacknowledged `new/` items are not eligible. Remote recipient fanout/replication remains unsupported.
 
 ## Summary and recommendation
 
@@ -40,7 +40,7 @@ On accepted submission, persist canonical message and an outbox record atomicall
 
 ## Read, fetch, acknowledgement
 
-The operator reads the operator recipient’s delivery Maildir via Mutt; assistant and worker recipients use their own delivery Maildirs/API. Each recipient mailbox has independent Seen/read state. Bounded fetch and explicit processing acknowledgement may be added for non-human consumers; fetch must be non-destructive and acknowledge only through an explicit operation. Moving or expunging files in one recipient Maildir must not change another recipient’s state. Keep retention/expunge separate from acknowledgement and define an audit retention policy.
+The operator reads the operator recipient’s delivery Maildir via Mutt; assistant and worker recipients use their own delivery Maildirs/API. Each recipient mailbox has independent Seen/read state. Bounded fetch and explicit processing acknowledgement may be added for non-human consumers; fetch must be non-destructive and acknowledge only through an explicit operation. Moving or expunging files in one recipient Maildir must not change another recipient’s state. Keep retention/expunge separate from acknowledgement and define an audit retention policy. Implemented for the remote list-inbox spool: acknowledged `cur/` items are kept 30 days by default (`TGIT_AGENT_LIST_INBOX_RETENTION_DAYS`), then best-effort cleaned during fetch; `new/` items are never cleaned by this policy. This does not implement remote subscription replication or fanout.
 
 ## Moderation, permissions, and safety
 

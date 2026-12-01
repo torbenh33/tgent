@@ -494,6 +494,35 @@ def test_get_submission_exposes_durable_commit_id_as_submitted_head(tmp_path):
     assert result["submitted_head"] == head
 
 
+def test_list_inbox_retention_removes_only_expired_seen_cur_files(tmp_path):
+    import os
+    import mailbox
+    from remote_agent_service import _cleanup_list_inbox
+
+    root = tmp_path / "list-inbox"
+    box = mailbox.Maildir(root, create=True)
+    old = box.add(b"Subject: old\\n\\nold\\n")
+    fresh = box.add(b"Subject: fresh\\n\\nfresh\\n")
+    pending = box.add(b"Subject: pending\\n\\npending\\n")
+    box.flush()
+    box.close()
+    cur = root / "cur"
+    old_path = next(cur.glob(old + ":2,*")) if list(cur.glob(old + ":2,*")) else None
+    # Explicitly mark two entries Seen using standard Maildir flag suffixes.
+    old_path = cur / (old + ":2,S")
+    fresh_path = cur / (fresh + ":2,S")
+    pending_path = root / "new" / pending
+    os.rename(root / "new" / old, old_path)
+    os.rename(root / "new" / fresh, fresh_path)
+    now = 2_000_000_000
+    os.utime(old_path, (now - 31 * 86400, now - 31 * 86400))
+    os.utime(fresh_path, (now - 86400, now - 86400))
+    assert _cleanup_list_inbox(root, 30, now) == 1
+    assert not old_path.exists()
+    assert fresh_path.exists()
+    assert pending_path.exists()
+
+
 def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     service, _host, _cover, _base, _head = _published_review_fixture(tmp_path)
     events = service.config.state_dir / "lifecycle-events"

@@ -71,6 +71,45 @@ def _managed_directory(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
+def _cleanup_list_inbox(root: Path, retention_days: int = 30, now: float | None = None) -> int:
+    """Remove only old acknowledged Maildir files from this configured inbox."""
+    if retention_days < 0:
+        return 0
+    _managed_directory(root)
+    # A sibling lock serializes cleanup with spool operations across processes.
+    lock_path = root.parent / (root.name + ".lock")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return 0
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        cutoff = (datetime.now(timezone.utc).timestamp() if now is None else now) - retention_days * 86400
+        removed = 0
+        for name in ("cur",):
+            folder = root / name
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                try:
+                    if path.is_symlink() or not path.is_file() or path.parent != folder:
+                        continue
+                    # Maildir filenames have a unique token and optional :2, flags.
+                    token, marker, flags = path.name.partition(":2,")
+                    if not token or any(char in token for char in "/\\\\") or (marker and not flags):
+                        continue
+                    if not marker or "S" not in flags:
+                        continue
+                    if path.stat(follow_symlinks=False).st_mtime < cutoff:
+                        path.unlink()
+                        removed += 1
+                except (FileNotFoundError, OSError):
+                    continue
+        return removed
+    finally:
+        os.close(descriptor)
+
+
 def _selected_runtime(config: RemoteAgentConfig) -> RuntimeManifest:
     """Describe the single deployed app as both service and worker runtime."""
     from agent_sandbox import read_runtime_manifest
@@ -898,6 +937,11 @@ class RemoteAgentService:
                 if match:
                     item["agent_id"] = match.group(1)
                     item["version"] = int(match.group(2))
+        try:
+            retention = int(os.environ.get("TGIT_AGENT_LIST_INBOX_RETENTION_DAYS", "30"))
+            _cleanup_list_inbox(root, retention)
+        except (OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).warning("Remote list inbox retention cleanup failed", exc_info=True)
         return {"submissions": submissions, "events": events, "items": durable}
 
     async def _dispatch(self, message: object) -> dict[str, object]:
