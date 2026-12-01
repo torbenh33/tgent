@@ -58,7 +58,31 @@ async def test_status_history_and_stop_resolve_unique_prefix(tmp_path) -> None:
         await controller.stop_agent("ffff")
 
 
-def test_start_rejects_unsupported_history_role() -> None:
+@pytest.mark.anyio
+async def test_agent_mail_send_authorization_routing_and_idempotency(tmp_path):
+    controller = AgentController.__new__(AgentController)
+    controller.mail_lists = {"dev": {"agents": ["worker-a"]}}
+    controller.main_agent_id = "main"
+    controller.main_agent_destination = "main@local"
+    controller.list_inbox_path = tmp_path / "lists"
+    class Store:
+        state_root = tmp_path / "state"
+    controller.store = Store()
+    own = controller._agent_mailbox = lambda _agent: tmp_path / "own"
+    result = await controller._mail_send("worker-a", {"destination":"dev", "subject":"Hi", "body":"body", "to":"other@local", "cc":"cc@local"})
+    assert result["duplicate"] is False
+    again = await controller._mail_send("worker-a", {"destination":"dev", "subject":"Hi", "body":"body", "to":"other@local"})
+    assert again["duplicate"] is True
+    assert len(list((tmp_path / "lists" / "new").iterdir())) == 1
+    with pytest.raises(AgentControllerError, match="not authorized"):
+        await controller._mail_send("worker-b", {"destination":"dev", "subject":"x", "body":"x", "to":"main@local"})
+    own_result = await controller._mail_send("main", {"destination":"main@local", "subject":"x", "body":"x"})
+    assert own_result["destination"] == "main@local"
+    assert len(list((tmp_path / "own" / "new").iterdir())) == 1
+
+
+@pytest.mark.anyio
+async def test_start_rejects_unsupported_history_role() -> None:
     with pytest.raises(AgentControllerError, match="unsupported role 'operator'"):
         AgentController._validate_start_request({"schema_version": 1, "history": [{"role": "operator", "content": "x"}]})
 

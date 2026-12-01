@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import email
+import fcntl
 import importlib.metadata
 import json
 import logging
@@ -48,6 +50,8 @@ MAX_HISTORY_MESSAGES = 20_000
 MAX_HISTORY_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_MODEL_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_AGENT_MD_BYTES = 32 * 1024
+_MAIL_ID_RE = re.compile(r"<[^<>\s]+>\Z")
+_DESTINATION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 _COMMIT_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 
 _MODEL_ROLES = {"assistant", "system", "developer", "user"}
@@ -158,6 +162,9 @@ class AgentController:
         bwrap: str = "bwrap",
         max_model_calls: int = 200,
         max_runtime_seconds: int = 43200,
+        mail_lists: dict[str, dict[str, Any]] | None = None,
+        main_agent_id: str | None = None,
+        main_agent_destination: str | None = None,
     ) -> None:
         self.project_root = None if project_root is None else discover_project_root(project_root)
         self.project_config: ProjectConfig | None = (
@@ -185,6 +192,10 @@ class AgentController:
         if self.snapshot_root.stat().st_uid != os.getuid():
             raise AgentControllerError("Snapshot root must be owned by the controller user")
         os.chmod(self.snapshot_root, 0o700)
+        self.mail_lists = dict(mail_lists or {})
+        self.main_agent_id = main_agent_id
+        self.main_agent_destination = main_agent_destination
+        self.list_inbox_path = Path(os.environ.get("TGIT_REVIEW_LIST_INBOX") or state_path / "tgit-review" / "list-inbox").expanduser()
         self.model_callback = model_callback
         self.patch_submit_callback = patch_submit_callback
         self.sandbox_policy = sandbox_policy
@@ -466,6 +477,8 @@ class AgentController:
                 "agent.ask_operator": self._handler(agent_id, self._ask_operator),
                 "agent.mail.read": self._handler(agent_id, self._mail_read),
                 "agent.mail.ack": self._handler(agent_id, self._mail_ack),
+                "agent.mail.send": self._handler(agent_id, self._mail_send),
+                "agent.mail.send": self._handler(agent_id, self._mail_send),
                 "agent.tools.get": self._handler(agent_id, self._get_tool_allowlist),
                 "agent.tools.report": self._handler(agent_id, self._report_tool_catalog),
             }
@@ -567,6 +580,58 @@ class AgentController:
         if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:
             raise AgentControllerError("Invalid mailbox pagination")
         return {"messages": messages[offset:offset + limit], "total": len(messages), "offset": offset, "limit": limit, "malformed": malformed}
+
+    async def _mail_send(self, agent_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Send virtual mail to a controller-authorized list inbox, never fan out."""
+        allowed = {"destination", "subject", "body", "to", "cc", "message_id"}
+        if set(params) - allowed or not {"destination", "subject", "body"} <= set(params):
+            raise AgentControllerError("Mail send requires destination, subject and body only with optional presentation headers")
+        destination = params["destination"]
+        if not isinstance(destination, str) or (not _DESTINATION_RE.fullmatch(destination) and destination != getattr(self, "main_agent_destination", None)):
+            raise AgentControllerError("Invalid mail destination")
+        lists = getattr(self, "mail_lists", {})
+        configured = lists.get(destination) if isinstance(lists, dict) else None
+        own = getattr(self, "main_agent_destination", None)
+        own_agent = getattr(self, "main_agent_id", None) == agent_id and own == destination
+        if configured is None and not own_agent:
+            raise AgentControllerError("Destination is not authorized")
+        allowed_agents = configured.get("agents", []) if isinstance(configured, dict) else []
+        if not own_agent and agent_id not in allowed_agents:
+            raise AgentControllerError("Destination is not authorized")
+        subject, body = params["subject"], params["body"]
+        if not isinstance(subject, str) or len(subject) > 998 or not isinstance(body, str) or len(body.encode("utf-8")) > 1024 * 1024:
+            raise AgentControllerError("Invalid mail subject or body size")
+        message_id = params.get("message_id")
+        if message_id is None:
+            message_id = f"<agent-{agent_id}-{hashlib.sha256((destination + subject + body).encode()).hexdigest()}@localhost>"
+        if not isinstance(message_id, str) or not _MAIL_ID_RE.fullmatch(message_id):
+            raise AgentControllerError("Invalid Message-ID")
+        from email.message import EmailMessage
+        message = EmailMessage()
+        message["Message-ID"] = message_id
+        message["From"] = f"agent-{agent_id}@localhost"
+        message["To"] = str(params.get("to", destination))
+        if "cc" in params:
+            message["Cc"] = str(params["cc"])
+        message["Subject"] = subject
+        message.set_content(body)
+        root = Path(getattr(self, "list_inbox_path", Path(os.environ.get("TGIT_REVIEW_LIST_INBOX") or Path(self.store.state_root) / "tgit-review" / "list-inbox")))
+        path = root
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            raise AgentControllerError("Unsafe list inbox destination")
+        for name in ("new", "cur", "tmp"):
+            (path / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock_fd = os.open(root / ".mcp-mta.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        box = mailbox.Maildir(str(path), create=True)
+        try:
+            if any(str(item.get("Message-ID", "")).strip() == message_id for item in box.itervalues()):
+                return {"message_id": message_id, "destination": destination, "duplicate": True}
+            box.add(message)
+        finally:
+            box.close()
+            os.close(lock_fd)
+        return {"message_id": message_id, "destination": destination, "duplicate": False}
 
     async def _mail_ack(self, agent_id: str, params: dict[str, Any]) -> dict[str, Any]:
         if set(params) != {"message_ids"} or not isinstance(params["message_ids"], list) or not params["message_ids"] or len(params["message_ids"]) > 1000:
