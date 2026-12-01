@@ -164,6 +164,8 @@ class AgentController:
             None if self.project_root is None else load_project_config(self.project_root)
         )
         self.store = AgentStore(state_root)
+        from virtual_list import VirtualListLedger
+        self.virtual_lists = VirtualListLedger(Path(state_root) / "virtual-list.sqlite3")
         state_path = self.store.state_root
         state_path.mkdir(mode=0o700, parents=True, exist_ok=True)
         if state_path.is_symlink() or not state_path.is_dir() or state_path.stat().st_uid != os.getuid():
@@ -454,6 +456,8 @@ class AgentController:
             }
             self.store.create(agent_id, metadata, history)
             created = True
+            configured_subscriptions = selected_project_config.personality_subscriptions.get(personality, ())
+            self.virtual_lists.apply_personality_config(agent_id, configured_subscriptions)
 
             handlers = {
                 "worker.hello": self._handler(agent_id, self._hello),
@@ -573,6 +577,28 @@ class AgentController:
             raise AgentControllerError("message_ids must be a non-empty list of at most 1000 IDs")
         from mcp_mua import _ack_path
         return _ack_path(self._agent_mailbox(agent_id), params["message_ids"])
+
+    def deliver_agent_mail(self, agent_id: str, raw: bytes, message_id: str) -> None:
+        """Insert one canonical list copy into a managed mailbox (host callers only)."""
+        agent_id = validate_agent_id(agent_id)
+        if not isinstance(raw, bytes) or len(raw) > 16 * 1024 * 1024:
+            raise AgentControllerError("Invalid or oversized mail message")
+        parsed = mailbox.MaildirMessage(raw)
+        if parsed.get("Message-ID", "").strip() != message_id or not message_id:
+            raise AgentControllerError("Canonical Message-ID mismatch")
+        path = self._agent_mailbox(agent_id)
+        box = mailbox.Maildir(str(path), create=False)
+        try:
+            for key, existing in box.iteritems():
+                if existing.get("Message-ID", "").strip() == message_id:
+                    return
+            key = box.add(raw)
+            box.flush()
+            target = Path(box._lookup(key))
+            with target.open("rb") as handle:
+                os.fsync(handle.fileno())
+        finally:
+            box.close()
 
     def _remove_agent_mailbox(self, agent_id: str) -> None:
         state_root = getattr(self.store, "state_root", None)
@@ -1254,6 +1280,9 @@ class AgentController:
         if not snapshot_path.is_relative_to(self.snapshot_root):
             raise AgentControllerError("Recorded snapshot path is outside managed snapshot root")
         remove_project_snapshot(snapshot_path)
+        ledger = getattr(self, "virtual_lists", None)
+        if ledger is not None:
+            ledger.revoke_recipient(agent_id)
         self._remove_agent_mailbox(agent_id)
         if runtime is not None:
             self._runtimes.pop(agent_id, None)

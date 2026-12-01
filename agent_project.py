@@ -36,6 +36,7 @@ class ProjectConfig:
     home_read_write: tuple[Path, ...] = ()
     personalities: dict[str, str] = field(default_factory=dict)
     personality_include_agent_md: dict[str, bool] = field(default_factory=dict)
+    personality_subscriptions: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def config_path(self) -> Path:
@@ -134,12 +135,18 @@ def load_project_config(
     for name, settings in settings_data.items():
         if not isinstance(name, str) or not isinstance(settings, dict):
             raise ProjectConfigError(f"{config_path}: personality settings must be named tables")
-        _require_keys(settings, {"include_agent_md"}, f"[personality_settings.{name}]")
+        _require_keys(settings, {"include_agent_md", "subscriptions"}, f"[personality_settings.{name}]")
         value = settings.get("include_agent_md", True)
         if type(value) is not bool:
             raise ProjectConfigError(f"{config_path}: personality_settings.{name}.include_agent_md must be a boolean")
         include_agent_md[name] = value
-    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write, personalities=personalities, personality_include_agent_md=include_agent_md)
+    subscriptions: dict[str, tuple[str, ...]] = {}
+    for name, settings in settings_data.items():
+        values = settings.get("subscriptions", [])
+        if not isinstance(values, list) or any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in values) or len(set(values)) != len(values):
+            raise ProjectConfigError(f"{config_path}: personality_settings.{name}.subscriptions must be a unique array of non-empty list IDs")
+        subscriptions[name] = tuple(values)
+    return ProjectConfig(root=root, home_read_only=read_only, home_read_write=read_write, personalities=personalities, personality_include_agent_md=include_agent_md, personality_subscriptions=subscriptions)
 
 
 def _require_keys(value: dict[str, Any], allowed: set[str], section: str) -> None:

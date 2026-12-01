@@ -115,13 +115,14 @@ implementer = "Make the smallest maintainable change that satisfies the task. Ru
 
 [personality_settings.reviewer]
 include_agent_md = false
+subscriptions = ["review"]
 
 [home]
 read_only = []
 read_write = []
 ```
 
-Omit `[home]` if mounts are not needed. Keep prompt text inline; do not configure a prompt file/path. Select a configured personality by name in the start request. A controller project's TOML may also provide deployment-wide personality definitions.
+Omit `[home]` if mounts are not needed. Keep prompt text inline; do not configure a prompt file/path. Select a configured personality by name in the start request. A controller project's TOML may also provide deployment-wide personality definitions. `personality_settings.NAME.subscriptions` is an optional list of virtual-list IDs for agents started with that personality; this is configuration-controlled, never worker self-service. The local Phase 5 ledger versions changes and tombstones removals. Remote replication is not implemented; remote fanout must remain disabled until an authenticated authority/watermark API exists.
 
 ## Remote deployment TOML
 
