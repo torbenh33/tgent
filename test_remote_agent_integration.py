@@ -448,6 +448,8 @@ def test_remote_submission_fetch_is_versioned_idempotent_and_not_redelivered(tmp
     )
     monkeypatch.setattr(mcp_tgit_review, "DEFAULT_PATHS", paths)
     calls = []
+    mail_deliveries = []
+    monkeypatch.setattr(mcp_tgit_review, "_deliver_messages_to_maildirs", lambda messages, paths: mail_deliveries.append(messages))
     def fake_import(raw, **kwargs):
         calls.append(kwargs)
         return {"status": "ok", "series_id": kwargs["series_id"], "revision": 1,
@@ -466,6 +468,8 @@ def test_remote_submission_fetch_is_versioned_idempotent_and_not_redelivered(tmp
     repeat = asyncio.run(mcp_agent._fetch_pending_agent_mail())
     assert len(calls) == 2 and calls[1]["redeliver_existing"] is False
     assert first["submissions"][0]["series_id"] == "remote-agent-x-v1"
+    # The imported patch series itself is the notification; no extra halted-agent notice.
+    assert mail_deliveries == []
     assert calls[0]["series_id"] == "remote-agent-x-v1" and calls[0]["submission_version"] == 1
     assert repeat["submissions"][0].get("maildir_delivered") is None
     remote.version = 2

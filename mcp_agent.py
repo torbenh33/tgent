@@ -291,37 +291,6 @@ async def stop_agent(agent_id: str) -> dict[str, Any]:
 
 
 
-def _notify_halted_patch(agent: dict[str, Any], result: dict[str, Any], review_module: Any) -> None:
-    """Deliver a concise operator notice through the lifecycle list inbox."""
-    paths = review_module.DEFAULT_PATHS
-    message = email.message.EmailMessage()
-    agent_id = str(result.get("agent_id", "unknown"))
-    name = agent.get("name") or agent_id
-    state = agent.get("state", "unknown")
-    head = result.get("submitted_head") or "not reported"
-    base = result.get("base") or "not reported"
-    series = result.get("series_id") or f"remote-{agent_id}"
-    reply_to = os.environ.get("TGIT_REVIEW_REPLY_TO", "agent <agent@localhost>").strip()
-    if not reply_to or "\n" in reply_to or "\r" in reply_to:
-        raise ValueError("TGIT_REVIEW_REPLY_TO must be a valid single-line identity")
-    message["From"] = reply_to
-    message["Reply-To"] = reply_to
-    message["To"] = os.environ.get("USER", "operator")
-    message["Date"] = email.utils.formatdate(localtime=True)
-    message["Message-ID"] = f"<tgit-halted-patch-{agent_id}-{result.get('submitted_head') or result.get('series_id', 'unknown')}@localhost>"
-    message["Subject"] = f"[tgit-agent] Patch ready for halted agent {agent_id}"
-    message.set_content(
-        f"A new remote patch was imported for an inactive agent.\n\n"
-        f"Agent: {name} ({agent_id})\nState: {state}\n"
-        f"Review series: {series}\nSubmitted head: {head}\nBase: {base}\n\n"
-        "Review the imported series before applying it. Submitted-patch agents "
-        "cannot be continued directly. After review, use start_agent for further "
-        "work; continue_agent is available only for eligible halted/stopped agents "
-        "without a submitted patch.\n"
-    )
-    review_module._deliver_messages_to_maildirs([message], paths)
-
-
 async def _fetch_pending_agent_mail() -> dict[str, Any]:
     """Import remote patch provenance and route lifecycle/patch mail via list inbox."""
     remote = _remote_adapter()
@@ -363,8 +332,6 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
                 # The importer delivered this new submitted version. Do not
                 # redeliver an already-imported immutable version on every fetch.
                 imported["maildir_delivered"] = True
-            if imported.get("status") == "ok" and not imported.get("idempotent") and metadata.get("state") == "halted":
-                await asyncio.to_thread(_notify_halted_patch, {"agent_id": agent_id, "state": "halted"}, imported, review_module)
             results.append(imported)
         except Exception as err:
             results.append({"agent_id": agent_id, "status": "error", "message": str(err)})

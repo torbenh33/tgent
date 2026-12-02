@@ -421,24 +421,6 @@ def test_integrate_approved_version_isolated_and_preserves_other_version_and_che
         asyncio.run(service._integrate_submission({"agent_id": "agent-review", "version": 1, "approved": True}))
 
 
-def test_halted_patch_notification_has_real_newlines(tmp_path, monkeypatch):
-    import mailbox
-    from types import SimpleNamespace
-    from mcp_agent import _notify_halted_patch
-
-    spool = tmp_path / "mail"
-    monkeypatch.setenv("USER", "operator")
-    paths = mcp_tgit_review.ReviewPaths(tmp_path, tmp_path / "series", spool, tmp_path / "list-inbox")
-    _notify_halted_patch({"name": "Worker", "state": "halted"},
-                         {"agent_id": "agent-1", "series_id": "remote-agent-1"},
-                         SimpleNamespace(DEFAULT_PATHS=paths, _deliver_messages_to_maildirs=mcp_tgit_review._deliver_messages_to_maildirs))
-    message = next(iter(mailbox.Maildir(spool)))
-    body = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
-    assert "\\n" not in body
-    assert "Agent: Worker (agent-1)\nState: halted\n" in body
-    assert body.count("\n") > 5
-
-
 def _test_review_mbox_artifact_identity_uses_submission_version(tmp_path):
     service, _host, _cover, _base, _head = _published_review_fixture(tmp_path)
     metadata_path = service.config.state_dir / "submissions" / "agent-review" / "v1.json"
