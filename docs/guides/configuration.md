@@ -50,7 +50,13 @@ Call `start_agent` with a task and `schema_version: 1`; inspect progress/history
 
 ---
 
-# Configuration files guide
+# Configuration
+
+## Virtual mailing-list delivery configuration
+
+Virtual-list delivery uses one shared JSON authority for local and remote membership. Schema version 1 requires `schema_version`, a positive monotonically increasing `revision`, `delivery_policy: {"mode":"explicit_subscriptions"}`, and a `lists` object mapping list IDs to arrays of stable recipient IDs. Example: `{"schema_version":1,"revision":1,"delivery_policy":{"mode":"explicit_subscriptions"},"lists":{"review":["operator","agent_a"]}}`. The loader rejects malformed or unsupported data; updates should be written with `virtual_list_config.write_config`, which validates and atomically replaces the file with restrictive permissions. Replication must use an authenticated publisher and succeed with an exact revision and SHA-256 digest acknowledgement before delivery proceeds. Retries of an identical snapshot are safe; stale or conflicting revisions are rejected. No recipients are inferred from message headers.
+
+This repository currently provides the schema, local application API, and remote replica primitives, but not deployment trust/key provisioning or an active network transport/config-change watcher. Remote delivery must remain blocked until a deployment supplies that authenticated transport and confirms the remote replica is current. files guide
 
 This guide identifies the configuration files present in the repository and gives safe templates for adapting them. Replace paths and hostnames for your installation. Never put a real model/API credential in a checked-in file; use a private local config file and restrict its permissions (for example, `chmod 600`). Examples use visibly fake placeholders.
 
