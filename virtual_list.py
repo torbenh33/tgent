@@ -5,6 +5,7 @@ authoritative local revision before running fanout.
 """
 from __future__ import annotations
 import os, sqlite3, time, mailbox
+from virtual_list_config import apply_config_memberships
 from pathlib import Path
 from email import message_from_bytes, policy
 
@@ -22,6 +23,10 @@ class VirtualListLedger:
         self.db.execute("INSERT OR IGNORE INTO meta VALUES('revision','0')"); self.db.execute("INSERT OR IGNORE INTO meta VALUES('confirmed','0')")
     @property
     def revision(self): return int(self.db.execute("SELECT v FROM meta WHERE k='revision'").fetchone()[0])
+    def apply_shared_config(self, config):
+        """Apply membership snapshot from the validated shared JSON authority."""
+        return apply_config_memberships(self, config)
+
     def apply_personality_config(self, recipient_id, lists):
         """Apply config-derived membership for one agent, with tombstones for removed lists."""
         if not isinstance(recipient_id,str) or not recipient_id or not isinstance(lists,(list,tuple)) or any(not isinstance(x,str) or not x for x in lists): raise VirtualListError("Invalid configured subscriptions")
