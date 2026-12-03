@@ -401,6 +401,22 @@ async def _pump_remote_agent_mail() -> dict[str, Any]:
     """Fetch and deliver remote mail, retaining results until an MCP caller drains them."""
     async with _MAIL_PUMP_LOCK:
         result = await _fetch_pending_agent_mail()
+        if result.get("status") == "ok":
+            try:
+                from virtual_list_config import load_config, deliver_with_shared_config
+                from virtual_list import fanout_maildir
+                from remote_agent_adapter import RemoteAgentAdapter
+                remote = _remote_adapter()
+                if remote is not None:
+                    config_path = os.environ.get("TGIT_AGENT_VIRTUAL_LIST_CONFIG")
+                    if config_path:
+                        config = load_config(config_path)
+                        digest = __import__("virtual_list_config").config_digest(config)
+                        ack = await asyncio.to_thread(remote.update_virtual_list_config, config, digest)
+                        if ack.get("revision") != config["revision"] or ack.get("digest") != digest:
+                            raise RuntimeError("Remote virtual-list config is not current")
+            except Exception as err:
+                result = {"status": "error", "message": f"List pump config unavailable: {err}", "submissions": [], "events": []}
         # Avoid queuing empty polls. Failures are retained so transport errors are visible.
         if result.get("status") != "ok" or result.get("submissions") or result.get("events"):
             queue = _load_mail_results()
@@ -446,14 +462,15 @@ async def _run() -> None:
 
 async def _mail_pump_loop() -> None:
     """Poll remote mail every configured interval while the MCP server is running."""
-    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30")))
+    import logging
+    interval = max(5, min(3600, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30"))))
     while True:
         try:
             await _pump_remote_agent_mail()
         except Exception:
             # _fetch_pending_agent_mail normally converts errors into queued results;
             # unexpected storage/runtime failures must not terminate future polling.
-            pass
+            logging.getLogger(__name__).exception("Periodic remote mail pump failed")
         await asyncio.sleep(interval)
 
 

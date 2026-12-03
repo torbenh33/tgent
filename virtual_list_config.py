@@ -19,6 +19,7 @@ def canonical_config(config):
 def config_digest(config): return hashlib.sha256(json.dumps(canonical_config(config), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 def load_config(path):
     try:
+        if Path(path).stat().st_size > 1_048_576: raise VirtualListConfigError("Shared delivery configuration is oversized")
         with open(path, encoding="utf-8") as f: return canonical_config(json.load(f))
     except (OSError, ValueError, TypeError) as e: raise VirtualListConfigError("Shared delivery configuration unavailable or malformed") from e
 def write_config(path, config):

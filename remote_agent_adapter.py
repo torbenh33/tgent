@@ -270,6 +270,10 @@ class RemoteAgentAdapter:
             raise RemoteAgentAdapterError("Remote pending agent mail response is invalid")
         return {"submissions": result["submissions"], "events": result["events"], "items": result.get("items", [])}
 
+    def update_virtual_list_config(self, config: dict[str, object], digest: str) -> dict[str, object]:
+        """Apply an authoritative list snapshot remotely and return confirmation."""
+        return self._request("update_virtual_list_config", config=config, digest=digest)
+
     def acknowledge_mail_item(self, item_id: str) -> dict[str, object]:
         """Mark a remote inbox item fetched after durable local import."""
         return self._request("acknowledge_mail_item", item_id=item_id)

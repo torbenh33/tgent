@@ -18,7 +18,7 @@ MAX_RESPONSE_BYTES = 4_194_304
 # Retained for callers that import the original fixed endpoint constant.
 REMOTE_COMMAND = "python3 -m remote_agent_service --stdio-v1"
 _ID_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "acknowledge_mail_item", "integrate_submission", "ensure_project", "ensure_module", "get_submission", "get_project_repository"})
+_OPERATIONS = frozenset({"prepare_upload", "finalize_upload", "start", "submit_patch", "status", "history", "continue", "stop", "stop_agents", "restart_agents", "logs", "reap", "reap_agents", "cleanup_agents", "acknowledge_patch_applied", "nack_patch", "list_agents", "set_tools", "agent_tools", "summarize_history", "fetch_pending_agent_mail", "acknowledge_event_mail", "acknowledge_mail_item", "integrate_submission", "ensure_project", "ensure_module", "get_submission", "get_project_repository", "update_virtual_list_config"})
 
 
 class RemoteProtocolError(ValueError):
@@ -79,6 +79,7 @@ def validate_request(value: object) -> dict[str, object]:
         "summarize_history": common | {"agent_id"},
         "get_submission": common | {"agent_id", "version"},
         "get_project_repository": common | {"source_path"},
+        "update_virtual_list_config": common | {"config", "digest"},
         "submit_patch": common | {"agent_id", "base_commit", "head_commit", "version", "cover_letter_message", "derived_from"},
     }
     if operation == "continue" and "upload_id" in value:
@@ -90,6 +91,18 @@ def validate_request(value: object) -> dict[str, object]:
             raise RemoteProtocolError(f"Invalid fields for remote operation {operation!r}")
     elif actual_fields != expected[operation]:
         raise RemoteProtocolError(f"Invalid fields for remote operation {operation!r}")
+    if operation == "update_virtual_list_config":
+        from virtual_list_config import canonical_config, config_digest
+        config = value.get("config")
+        digest = value.get("digest")
+        if not isinstance(config, dict) or len(json.dumps(config, separators=(",", ":")).encode()) > 1_048_576:
+            raise RemoteProtocolError("Invalid or oversized virtual-list config")
+        try:
+            canonical_config(config)
+        except Exception as err:
+            raise RemoteProtocolError("Invalid virtual-list config") from err
+        if not isinstance(digest, str) or config_digest(config) != digest:
+            raise RemoteProtocolError("Virtual-list config digest mismatch")
     if value.get("schema_version") != SCHEMA_VERSION:
         raise RemoteProtocolError("Unsupported remote protocol schema version")
     _validate_id(value.get("request_id"), "request_id")

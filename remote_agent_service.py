@@ -195,6 +195,9 @@ class RemoteAgentService:
             max_model_calls=int(os.environ.get("TGIT_AGENT_MAX_MODEL_CALLS", "200")),
             max_runtime_seconds=int(os.environ.get("TGIT_AGENT_MAX_RUNTIME_SECONDS", "43200")),
         )
+        from virtual_list_config import ConfigReplica
+        self._list_config_replica = ConfigReplica()
+        self._pump_lock = asyncio.Lock()
         self.handlers = build_async_operation_handlers(
             self.uploads,
             start_agent=self._start_agent,
@@ -215,6 +218,7 @@ class RemoteAgentService:
                 "nack_patch": self._nack_patch,
                 "submit_patch": self._submit_patch_protocol,
                 "fetch_pending_agent_mail": self._fetch_pending_agent_mail,
+                "update_virtual_list_config": self._update_virtual_list_config,
                 "acknowledge_event_mail": self._acknowledge_event_mail,
                 "acknowledge_mail_item": self._acknowledge_mail_item,
                 "integrate_submission": self._integrate_submission,
@@ -502,6 +506,15 @@ class RemoteAgentService:
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, path)
+
+    def _update_virtual_list_config(self, request):
+        from virtual_list_config import ConfigReplica
+        if self._list_config_replica is None:
+            self._list_config_replica = ConfigReplica()
+        ack = self._list_config_replica.apply(request["config"], request["digest"])
+        self.controller.virtual_lists.apply_shared_config(self._list_config_replica.config)
+        self.controller.virtual_lists.confirm_current(self.controller.virtual_lists.revision)
+        return ack
 
     def _acknowledge_event_mail(self, request):
         event_id = request["event_id"]
@@ -1011,6 +1024,21 @@ class RemoteAgentService:
             writer.close()
             await writer.wait_closed()
 
+    async def _periodic_list_pump(self):
+        interval = max(5, min(3600, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30"))))
+        while True:
+            try:
+                async with self._pump_lock:
+                    await self._fetch_pending_agent_mail({})
+                if self._list_config_replica is not None and self._list_config_replica.config is not None:
+                    from virtual_list import fanout_maildir
+                    config = self._list_config_replica.config
+                    for list_id in config["lists"]:
+                        fanout_maildir(self.config.list_inbox, list_id, self.controller.virtual_lists, self.controller.virtual_lists.revision, self.controller.deliver_agent_mail)
+            except Exception:
+                logging.getLogger(__name__).exception("Periodic remote list inbox pump failed")
+            await asyncio.sleep(interval)
+
     async def run(self) -> None:
         parent = self.socket_path.parent
         info = parent.stat()
@@ -1023,9 +1051,15 @@ class RemoteAgentService:
             limit=MAX_REQUEST_BYTES + 1,
         )
         os.chmod(self.socket_path, 0o600)
+        pump = asyncio.create_task(self._periodic_list_pump())
         try:
             await self.server.serve_forever()
         finally:
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
             await self.controller.shutdown()
             self.server.close()
             await self.server.wait_closed()
