@@ -1,8 +1,4 @@
-"""Local, fail-closed virtual-list subscription and delivery ledger.
-
-No remote replication is implemented: callers must explicitly confirm the
-authoritative local revision before running fanout.
-"""
+"""Fail-closed virtual-list subscription and delivery ledger."""
 from __future__ import annotations
 import os, sqlite3, time, mailbox
 from virtual_list_config import apply_config_memberships
@@ -86,13 +82,17 @@ def fanout_maildir(inbox, list_id, ledger, revision, deliver):
     path=Path(inbox).expanduser().absolute()
     if path.is_symlink() or not all((path/name).is_dir() and not (path/name).is_symlink() for name in ("new","cur","tmp")):
         raise VirtualListError("Configured list inbox is missing or unsafe")
-    box=mailbox.Maildir(str(path),create=False)
     results=[]
-    try:
-        for _key,msg in box.iteritems():
-            message_id=msg.get("Message-ID")
-            if not message_id: continue
-            raw=msg.as_bytes(policy=policy.default)
-            results.extend(ledger.fanout(list_id,message_id.strip(),raw,revision,deliver))
-    finally: box.close()
+    # Read file payloads directly: mailbox.Maildir iteration normalizes headers
+    # and can alter bytes. Reading new/ and cur/ leaves the source flags intact.
+    for subdir in ("new", "cur"):
+        for source in sorted((path / subdir).iterdir()):
+            if not source.is_file() or source.is_symlink():
+                continue
+            raw = source.read_bytes()
+            parsed = message_from_bytes(raw, policy=policy.default)
+            message_id = parsed.get("Message-ID")
+            if not message_id:
+                continue
+            results.extend(ledger.fanout(list_id, message_id.strip(), raw, revision, deliver))
     return results

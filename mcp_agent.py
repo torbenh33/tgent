@@ -407,14 +407,24 @@ async def _pump_remote_agent_mail() -> dict[str, Any]:
                 from virtual_list import fanout_maildir
                 from remote_agent_adapter import RemoteAgentAdapter
                 remote = _remote_adapter()
-                if remote is not None:
-                    config_path = os.environ.get("TGIT_AGENT_VIRTUAL_LIST_CONFIG")
-                    if config_path:
-                        config = load_config(config_path)
-                        digest = __import__("virtual_list_config").config_digest(config)
+                config_path = os.environ.get("TGIT_AGENT_VIRTUAL_LIST_CONFIG")
+                inbox = os.environ.get("TGIT_AGENT_LIST_INBOX")
+                if config_path and inbox:
+                    config = load_config(config_path)
+                    digest = __import__("virtual_list_config").config_digest(config)
+                    if remote is not None:
                         ack = await asyncio.to_thread(remote.update_virtual_list_config, config, digest)
                         if ack.get("revision") != config["revision"] or ack.get("digest") != digest:
                             raise RuntimeError("Remote virtual-list config is not current")
+                    if remote is None:
+                        controller = _controller()
+                        controller.virtual_lists.apply_shared_config(config)
+                        controller.virtual_lists.confirm_current(controller.virtual_lists.revision)
+                        for list_id in config["lists"]:
+                            await asyncio.to_thread(
+                                fanout_maildir, inbox, list_id, controller.virtual_lists,
+                                controller.virtual_lists.revision, controller.deliver_agent_mail,
+                            )
             except Exception as err:
                 result = {"status": "error", "message": f"List pump config unavailable: {err}", "submissions": [], "events": []}
         # Avoid queuing empty polls. Failures are retained so transport errors are visible.

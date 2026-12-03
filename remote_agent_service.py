@@ -1033,8 +1033,10 @@ class RemoteAgentService:
                 if self._list_config_replica is not None and self._list_config_replica.config is not None:
                     from virtual_list import fanout_maildir
                     config = self._list_config_replica.config
+                    ledger = self.controller.virtual_lists
+                    ledger.confirm_current(ledger.revision)
                     for list_id in config["lists"]:
-                        fanout_maildir(self.config.list_inbox, list_id, self.controller.virtual_lists, self.controller.virtual_lists.revision, self.controller.deliver_agent_mail)
+                        fanout_maildir(self.config.list_inbox, list_id, ledger, ledger.revision, self.controller.deliver_agent_mail)
             except Exception:
                 logging.getLogger(__name__).exception("Periodic remote list inbox pump failed")
             await asyncio.sleep(interval)
