@@ -390,8 +390,6 @@ class AgentController:
                 modules = validate_submodule_layout(self.project_root, local_base)
             except Exception as err:
                 raise AgentControllerError(f"Invalid local submodule layout: {err}") from err
-            if any("/" in path for path, _target, _repo, _pinned in modules):
-                raise AgentControllerError("Nested submodules are not supported by local agent startup")
             for _path, target, source_repo, pinned in modules:
                 submirror = local_project_dir / target
                 if submirror.is_symlink():
