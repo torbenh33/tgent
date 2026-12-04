@@ -146,6 +146,60 @@ def test_lifecycle_methods_forward_operations_and_return_results() -> None:
     ]
 
 
+def _git(path: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_recursive_validator_rejects_unsafe_nested_relative_url(tmp_path) -> None:
+    from remote_agent_adapter import validate_submodule_layout
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    subprocess.run(["git", "-C", str(nested), "init", "-q"], check=True)
+    _git(nested, "config", "user.name", "Test")
+    _git(nested, "config", "user.email", "test@example.invalid")
+    (nested / "file").write_text("x")
+    _git(nested, "add", "file")
+    _git(nested, "commit", "-m", "initial")
+    superproject = tmp_path / "super"
+    superproject.mkdir()
+    subprocess.run(["git", "-C", str(superproject), "init", "-q"], check=True)
+    _git(superproject, "config", "user.name", "Test")
+    _git(superproject, "config", "user.email", "test@example.invalid")
+    (superproject / ".gitmodules").write_text('[submodule "x"]\n path = x\n url = ../../escape.git\n')
+    _git(superproject, "add", ".gitmodules")
+    _git(superproject, "update-index", "--add", "--cacheinfo", "160000", _git(nested, "rev-parse", "HEAD"), "x")
+    _git(superproject, "commit", "-m", "unsafe")
+    with pytest.raises(RemoteAgentAdapterError, match="exactly a safe sibling path"):
+        validate_submodule_layout(superproject, _git(superproject, "rev-parse", "HEAD"))
+
+
+def test_recursive_validator_rejects_missing_pinned_nested_commit(tmp_path) -> None:
+    from remote_agent_adapter import validate_submodule_layout
+
+    leaf = tmp_path / "leaf"
+    leaf.mkdir()
+    subprocess.run(["git", "-C", str(leaf), "init", "-q"], check=True)
+    _git(leaf, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base")
+    leaf_bare = tmp_path / "leaf.git"
+    subprocess.run(["git", "clone", "--bare", str(leaf), str(leaf_bare)], check=True, capture_output=True)
+    child = tmp_path / "child"
+    child.mkdir()
+    subprocess.run(["git", "-C", str(child), "init", "-q"], check=True)
+    _git(child, "config", "user.name", "Test")
+    _git(child, "config", "user.email", "test@example.invalid")
+    (child / ".gitmodules").write_text('[submodule "leaf"]\n path = leaf\n url = ../leaf.git\n')
+    _git(child, "add", ".gitmodules")
+    missing = "0123456789abcdef0123456789abcdef01234567"
+    _git(child, "update-index", "--add", "--cacheinfo", "160000", missing, "leaf")
+    _git(child, "commit", "-m", "pinned absent leaf")
+    child_path = child / "leaf"
+    child_path.mkdir()
+    (child_path / ".git").write_text(f"gitdir: {tmp_path / 'not-a-repository'}\n")
+    with pytest.raises(RemoteAgentAdapterError, match="Submodule checkout missing or symlinked|pinned commit unavailable"):
+        validate_submodule_layout(child, _git(child, "rev-parse", "HEAD"))
+
+
 def test_continue_with_project_rejects_submodule_gitlinks_before_staging(tmp_path) -> None:
     project = tmp_path / "project"
     project.mkdir()
