@@ -113,6 +113,52 @@ def test_mirror_snapshot_overlays_submodule_working_tree(tmp_path: Path) -> None
         remove_project_snapshot(snapshot)
 
 
+def test_nested_submodule_snapshot_uses_colocated_mirrors_without_changing_gitmodules(tmp_path: Path) -> None:
+    from remote_agent_adapter import validate_submodule_layout
+
+    leaf = tmp_path / "leaf"
+    _init_repo(leaf)
+    leaf_bare = tmp_path / "leaf.git"
+    subprocess.run(["git", "clone", "--bare", str(leaf), str(leaf_bare)], check=True, capture_output=True)
+
+    child = tmp_path / "child"
+    _init_repo(child)
+    subprocess.run(["git", "-C", str(child), "-c", "protocol.file.allow=always", "submodule", "add", "../leaf.git", "deep"], check=True, capture_output=True)
+    _git(child, "commit", "-am", "add nested")
+    child_bare = tmp_path / "child.git"
+    subprocess.run(["git", "clone", "--bare", str(child), str(child_bare)], check=True, capture_output=True)
+
+    source = tmp_path / "super"
+    _init_repo(source)
+    subprocess.run(["git", "-C", str(source), "-c", "protocol.file.allow=always", "submodule", "add", "../child.git", "module"], check=True, capture_output=True)
+    _git(source, "commit", "-am", "add module")
+    base = _git(source, "rev-parse", "HEAD")
+    modules = validate_submodule_layout(source, base)
+    assert [item[0] for item in modules] == ["module/deep", "module"]
+    layout = tmp_path / "managed"
+    for _path, target, repo, pinned in modules:
+        mirror = layout / target
+        subprocess.run(["git", "init", "--bare", str(mirror)], check=True, capture_output=True, text=True)
+        gitdir = _git(repo, "rev-parse", "--absolute-git-dir")
+        subprocess.run(["git", "--git-dir", str(mirror), "fetch", gitdir, "+refs/*:refs/*", f"{pinned}:refs/agent-sync/{pinned}"], check=True, capture_output=True)
+    root_mirror = layout / "root"
+    subprocess.run(["git", "clone", "--bare", str(source), str(root_mirror)], check=True, capture_output=True)
+    _git(root_mirror, "update-ref", f"refs/agent-sync/{base}", base)
+    original_gitmodules = (source / ".gitmodules").read_bytes()
+    try:
+        snapshot = create_project_snapshot_from_mirror(root_mirror, source, tmp_path / "nested-snapshot", base)
+    except SnapshotError as err:
+        if "reflink" in str(err).lower() or "operation not supported" in str(err).lower():
+            pytest.skip(f"Filesystem does not support required reflink copies: {err}")
+        raise
+    try:
+        assert _git(snapshot.project_root / "module", "rev-parse", "HEAD") == _git(source / "module", "rev-parse", "HEAD")
+        assert _git(snapshot.project_root / "module" / "deep", "rev-parse", "HEAD") == _git(leaf, "rev-parse", "HEAD")
+        assert (source / ".gitmodules").read_bytes() == original_gitmodules
+    finally:
+        remove_project_snapshot(snapshot)
+
+
 def test_snapshot_regular_checkout_is_independent(tmp_path: Path) -> None:
     source = tmp_path / "repo"
     _init_repo(source)
