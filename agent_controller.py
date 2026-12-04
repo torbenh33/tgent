@@ -385,6 +385,25 @@ class AgentController:
                 ["git", "--git-dir", str(local_mirror), "fetch", str(self.project_root),
                  f"HEAD:refs/agent-sync/{local_base}"], check=True, capture_output=True,
             )
+            try:
+                from remote_agent_adapter import validate_submodule_layout
+                modules = validate_submodule_layout(self.project_root, local_base)
+            except Exception as err:
+                raise AgentControllerError(f"Invalid local submodule layout: {err}") from err
+            if any("/" in path for path, _target, _repo, _pinned in modules):
+                raise AgentControllerError("Nested submodules are not supported by local agent startup")
+            for _path, target, source_repo, pinned in modules:
+                submirror = local_project_dir / target
+                if submirror.is_symlink():
+                    raise AgentControllerError(f"Managed submodule mirror must not be a symlink: {submirror}")
+                if not submirror.exists():
+                    subprocess.run(["git", "init", "--bare", str(submirror)], check=True, capture_output=True)
+                source_gitdir = subprocess.run(
+                    ["git", "-C", str(source_repo), "rev-parse", "--absolute-git-dir"],
+                    check=True, capture_output=True, text=True,
+                ).stdout.strip()
+                subprocess.run(["git", "--git-dir", str(submirror), "fetch", source_gitdir, "+refs/*:refs/*"], check=True, capture_output=True)
+                subprocess.run(["git", "--git-dir", str(submirror), "fetch", source_gitdir, f"{pinned}:refs/agent-sync/{pinned}"], check=True, capture_output=True)
         # MCP servers are installed entry points in the worker runtime, not project files.
         seeded = set(self.default_tool_modules)
         self._tool_allowlists[agent_id] = seeded
