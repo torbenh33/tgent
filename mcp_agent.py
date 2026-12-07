@@ -50,7 +50,7 @@ async def _submit_patch(snapshot: Any, params: dict[str, Any]) -> dict[str, Any]
     metadata = _controller().store.get_metadata(agent_id)
     if Path(metadata["snapshot_project"]).resolve() != Path(snapshot.project_root).resolve():
         raise RuntimeError("Submission work repository does not match registered agent metadata")
-    return await publish_submission(
+    return publish_submission(
         {**params, "_project_mirror": metadata["project_mirror"], "_work_repository": metadata["work_repository"]},
         state_dir=Path(_STATE_ROOT),
         project_root_dir=Path(_STATE_ROOT) / "project-mirrors",

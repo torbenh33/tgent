@@ -31,6 +31,33 @@ from remote_agent_protocol import dispatch_request
 from remote_agent_upload import RemoteUploadManager
 
 
+def test_local_submit_patch_calls_synchronous_publisher(monkeypatch, tmp_path):
+    snapshot = SimpleNamespace(project_root=tmp_path / "snapshot")
+    snapshot.project_root.mkdir()
+    monkeypatch.setattr(mcp_agent, "_STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(mcp_agent, "_controller", lambda: SimpleNamespace(store=SimpleNamespace(
+        get_metadata=lambda agent_id: {
+            "snapshot_project": str(snapshot.project_root),
+            "project_mirror": str(tmp_path / "mirror"),
+            "work_repository": str(tmp_path / "work"),
+        }
+    )))
+    expected = {"submission": "published"}
+    calls = []
+
+    def publish(params, *, state_dir, project_root_dir):
+        calls.append((params, state_dir, project_root_dir))
+        return expected
+
+    import remote_agent_service
+    monkeypatch.setattr(remote_agent_service, "publish_submission", publish)
+
+    result = asyncio.run(mcp_agent._submit_patch(snapshot, {"agent_id": "agent"}))
+
+    assert result is expected
+    assert calls[0][0]["_project_mirror"] == str(tmp_path / "mirror")
+
+
 def _git(project: Path, *arguments: str) -> None:
     subprocess.run(
         ("git", "-C", str(project), *arguments),
