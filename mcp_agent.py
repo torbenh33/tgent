@@ -17,7 +17,7 @@ from agent_controller import AgentController
 from agent_sandbox import SandboxPolicy
 from llm import LLMClient
 from remote_agent_adapter import RemoteAgentAdapter
-from remote_agent_config import load_remote_agent_config
+from remote_agent_config import RemoteAgentConfigError, load_remote_agent_config
 
 mcp = FastMCP("tgit-agent-controller")
 
@@ -26,9 +26,19 @@ _STATE_ROOT = Path(
     os.environ.get("TGIT_AGENT_STATE_DIR")
     or Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "tgit-agent"
 ).expanduser()
-_SNAPSHOT_ROOT = Path(
-    os.environ.get("TGIT_AGENT_SNAPSHOT_DIR") or _PROJECT_ROOT.parent / ".agent-snapshots"
-).expanduser()
+def _snapshot_root() -> Path:
+    """Use the remote deployment layout for local snapshots unless overridden."""
+    configured = os.environ.get("TGIT_AGENT_SNAPSHOT_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    try:
+        return Path(load_remote_agent_config().snapshots_dir).expanduser()
+    except RemoteAgentConfigError:
+        # Local mode remains usable without the optional remote deployment TOML.
+        return Path.home() / "tgent-deploy" / "snapshots"
+
+
+_SNAPSHOT_ROOT = _snapshot_root()
 _LLM_CONFIG = os.environ.get("TGIT_AGENT_LLM_CONFIG", "config.toml")
 _CONTROLLER: AgentController | None = None
 _LLM: LLMClient | None = None
