@@ -39,7 +39,9 @@ def _snapshot_root() -> Path:
 
 
 _SNAPSHOT_ROOT = _snapshot_root()
-_LLM_CONFIG = os.environ.get("TGIT_AGENT_LLM_CONFIG", "config.toml")
+_LLM_CONFIG = os.environ.get(
+    "TGIT_AGENT_LLM_CONFIG", str(Path.home() / ".config" / "tgent" / "config.toml")
+)
 _CONTROLLER: AgentController | None = None
 _LLM: LLMClient | None = None
 _REMOTE_ADAPTER: RemoteAgentAdapter | None = None

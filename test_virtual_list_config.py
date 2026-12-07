@@ -1,6 +1,23 @@
 import pytest
+import os
+import subprocess
+import sys
 from virtual_list_config import (ConfigReplica, VirtualListConfigError, config_digest, deliver_with_shared_config, load_config, replicate_config, write_config)
 from virtual_list import VirtualListLedger
+
+
+def test_local_llm_config_default_and_environment_override(tmp_path):
+    project = __import__("pathlib").Path(__file__).parent
+    script = "import mcp_agent; print(mcp_agent._LLM_CONFIG)"
+    env = {**os.environ, "HOME": str(tmp_path)}
+    env.pop("TGIT_AGENT_LLM_CONFIG", None)
+    default = subprocess.check_output([sys.executable, "-c", script], cwd=project, env=env, text=True).strip()
+    assert default == str(tmp_path / ".config" / "tgent" / "config.toml")
+
+    override = str(tmp_path / "custom.toml")
+    env["TGIT_AGENT_LLM_CONFIG"] = override
+    actual = subprocess.check_output([sys.executable, "-c", script], cwd=project, env=env, text=True).strip()
+    assert actual == override
 
 def cfg(revision=1, members=None):
     return {"schema_version": 1, "revision": revision, "delivery_policy": {"mode": "explicit_subscriptions"}, "lists": {"review": members or ["agent_a"]}}
