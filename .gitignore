@@ -2,3 +2,6 @@ __pycache__/
 build/
 .mcphub/
 tgit_agent.egg-info/
+
+# Local-agent submission smoke-test ignore rule.
+.local-agent-smoke-test
