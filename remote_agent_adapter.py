@@ -224,6 +224,19 @@ class RemoteAgentAdapter:
             raise RemoteAgentAdapterError("Remote project repository response is invalid")
         return repository
 
+    def list_submissions(self, agent_id: str) -> list[int]:
+        """List available immutable versions for a registered remote agent."""
+        # The service intentionally exposes point lookups only; probe consecutive
+        # versions until the first absent version, preserving sparse local semantics.
+        versions = []
+        for version in range(1, 10000):
+            try:
+                self.get_submission(agent_id, version)
+            except Exception:
+                break
+            versions.append(version)
+        return versions
+
     def get_submission(self, agent_id: str, version: int) -> dict[str, object]:
         """Retrieve durable submission metadata for operator integration."""
         result = self._request("get_submission", agent_id=agent_id, version=version)

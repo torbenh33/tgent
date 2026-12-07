@@ -8,6 +8,8 @@ import os
 import mailbox
 import email.message
 import email.utils
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,107 @@ _LLM_CONFIG = os.environ.get(
 _CONTROLLER: AgentController | None = None
 _LLM: LLMClient | None = None
 _REMOTE_ADAPTER: RemoteAgentAdapter | None = None
+
+
+def _git(repo: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
+
+
+@mcp.tool()
+async def list_agent_submissions(agent_id: str | None = None) -> dict[str, Any]:
+    """List immutable submissions in the active local or remote agent store."""
+    remote = _remote_adapter()
+    try:
+        if remote is not None:
+            agents_result = await asyncio.to_thread(remote.list_agents)
+            agents = agents_result.get("agents", []) if isinstance(agents_result, dict) else agents_result
+            ids = [agent_id] if agent_id else [item["agent_id"] for item in agents]
+            records = []
+            for identity in ids:
+                versions = await asyncio.to_thread(remote.list_submissions, identity) if hasattr(remote, "list_submissions") else []
+                for version in versions:
+                    try:
+                        meta = await asyncio.to_thread(remote.get_submission, identity, version)
+                    except Exception:
+                        continue
+                    records.append({"agent_id": identity, "version": version, "submitted_head": meta.get("submitted_head"), "ref": meta.get("ref")})
+            return {"status": "ok", "submissions": records}
+        root = Path(_STATE_ROOT) / "submissions"
+        ids = [agent_id] if agent_id else ([p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else [])
+        records = []
+        for identity in ids:
+            folder = root / identity
+            for path in sorted(folder.glob("v*.json")) if folder.is_dir() else []:
+                try:
+                    meta = json.loads(path.read_text(encoding="utf-8"))
+                    records.append({"agent_id": identity, "version": meta["version"], "submitted_head": meta.get("commit_id"), "ref": meta.get("ref")})
+                except (OSError, ValueError, KeyError):
+                    continue
+        return {"status": "ok", "submissions": records}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc), "submissions": []}
+
+
+@mcp.tool()
+async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str = ".") -> dict[str, Any]:
+    """Merge a clean-checkout submission from the active local or remote store."""
+    if not isinstance(agent_id, str) or not agent_id.strip() or type(version) is not int or version < 1:
+        return {"status": "error", "message": "agent_id and positive version are required."}
+    repo = repo_path.strip() if isinstance(repo_path, str) else ""
+    if not repo:
+        return {"status": "error", "message": "repo_path must be provided."}
+    status = await asyncio.to_thread(_git, repo, ["status", "--porcelain=v1", "--untracked-files=all"])
+    if status.returncode or status.stdout.strip():
+        return {"status": "error", "message": "Repository must be clean before merging."}
+    remote = _remote_adapter()
+    try:
+        if remote is not None:
+            metadata = await asyncio.to_thread(remote.get_submission, agent_id, version)
+            ref = metadata.get("ref")
+            fetch_remote, target_ref = "tgit-submissions", f"refs/remotes/tgit-submissions/agent-submissions/{agent_id}-v{version}"
+        else:
+            controller = _controller()
+            registered = controller.store.get_metadata(agent_id)
+            mirror = Path(registered["project_mirror"])
+            if mirror.is_symlink() or not mirror.is_dir():
+                raise RuntimeError("Registered local project mirror is unavailable")
+            path = Path(_STATE_ROOT) / "submissions" / agent_id / f"v{version}.json"
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("Submission version metadata is missing")
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            metadata["submitted_head"] = metadata.get("commit_id")
+            ref = metadata.get("ref")
+            fetch_remote, target_ref = str(mirror), f"refs/agent-submissions/{agent_id}-v{version}"
+        expected_id = f"{agent_id}-v{version}"
+        if metadata.get("submission_id") != expected_id or ref != f"refs/agent-submissions/{agent_id}/v{version}":
+            raise RuntimeError("Submission identity/ref mismatch")
+        if remote is not None and not isinstance(metadata.get("submitted_head"), str):
+            raise RuntimeError("Submission metadata has no submitted head")
+        fetched = await asyncio.to_thread(_git, repo, ["fetch", "--no-tags", fetch_remote, f"{ref}:{target_ref}"])
+        if fetched.returncode:
+            raise RuntimeError(f"Failed to fetch submission ref: {fetched.stderr.strip()}")
+        head = await asyncio.to_thread(_git, repo, ["rev-parse", "--verify", f"{target_ref}^{{commit}}"])
+        if head.returncode or head.stdout.strip() != metadata.get("submitted_head"):
+            raise RuntimeError("Fetched submission head does not match metadata")
+        merged = await asyncio.to_thread(_git, repo, ["merge", "--no-edit", head.stdout.strip()])
+        if merged.returncode:
+            return {"status": "error", "message": "Merge conflict; recover with git merge --abort (or resolve and commit).", "stderr": merged.stderr, "stdout": merged.stdout, "merge_started": True}
+        if remote is None:
+            controller = _controller()
+            try:
+                await controller.stop_agent(agent_id)
+                await controller.acknowledge_submitted_patch_applied(agent_id)
+            except Exception:
+                pass
+        else:
+            try:
+                await asyncio.to_thread(remote.stop, agent_id)
+                await acknowledge_agent_patch_applied(agent_id)
+            except Exception:
+                pass
+        return {"status": "ok", "repo_path": repo, "merged_head": head.stdout.strip()}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
 
 
 def _get_llm() -> LLMClient:
