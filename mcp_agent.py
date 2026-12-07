@@ -54,6 +54,83 @@ def _git(repo: str, args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 @mcp.tool()
+async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
+    """Configure the submission remote for the active local or remote agent store."""
+    repo = repo_path.strip() if isinstance(repo_path, str) else ""
+    repo = repo or "."
+    adapter = _remote_adapter()
+    remote_name = "tgit-submissions" if adapter is not None else "tgit-local-submissions"
+    if adapter is not None:
+        try:
+            project_path = os.path.realpath(repo)
+            remote_path = adapter.get_project_repository(project_path)
+            if not remote_path.startswith("/") or os.path.basename(remote_path) != "root":
+                return {"status": "error", "message": "Remote project repository path is not an absolute root-layout path."}
+            project_mirror_dir = os.path.dirname(remote_path)
+            ssh_host = adapter.config.ssh_host
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}
+    else:
+        try:
+            import hashlib
+            local_mirror = Path(_STATE_ROOT) / "project-mirrors" / hashlib.sha256(str(Path(repo).resolve()).encode("utf-8")).hexdigest()[:16] / "root"
+            if local_mirror.is_symlink() or not local_mirror.is_dir():
+                raise RuntimeError("Managed local project mirror is unavailable")
+            remote_path = str(local_mirror)
+            project_mirror_dir = os.path.dirname(remote_path)
+            ssh_host = ""
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}
+
+    def configure(target_repo: str, expected_url: str, expected_refspec: str) -> dict[str, Any] | None:
+        def git(args: list[str]) -> subprocess.CompletedProcess[str]:
+            return _git(target_repo, args)
+        existing = git(["remote", "get-url", remote_name])
+        if existing.returncode:
+            remotes = git(["remote"])
+            if remotes.returncode or remote_name in remotes.stdout.split():
+                return {"status": "error", "message": "Failed to inspect existing submission remote.", "stderr": remotes.stderr or existing.stderr}
+            added = git(["remote", "add", remote_name, expected_url])
+            if added.returncode:
+                return {"status": "error", "message": "Failed to configure submission remote.", "stderr": added.stderr}
+        elif existing.stdout.strip() != expected_url:
+            return {"status": "error", "message": f"Remote {remote_name!r} already points to a different repository; refusing to overwrite it.", "existing_url": existing.stdout.strip(), "expected_url": expected_url}
+        refspecs = git(["config", "--get-all", f"remote.{remote_name}.fetch"])
+        current = refspecs.stdout.splitlines() if refspecs.returncode == 0 else []
+        default_refspec = f"+refs/heads/*:refs/remotes/{remote_name}/*"
+        if current and current not in ([expected_refspec], [default_refspec]):
+            return {"status": "error", "message": f"Remote {remote_name!r} has conflicting fetch refspecs; refusing to overwrite them.", "refspecs": current}
+        configured = git(["config", "--replace-all", f"remote.{remote_name}.fetch", expected_refspec])
+        if configured.returncode:
+            return {"status": "error", "message": "Failed to configure submission refspec.", "stderr": configured.stderr}
+        return None
+
+    try:
+        import remote_agent_adapter
+        base = await asyncio.to_thread(_git, repo, ["rev-parse", "--verify", "HEAD^{commit}"])
+        if base.returncode:
+            return {"status": "error", "message": "Failed to resolve project commit for submodule validation.", "stderr": base.stderr}
+        modules = remote_agent_adapter.validate_submodule_layout(repo, base.stdout.strip()) if adapter is not None else []
+        refspec = f"+refs/agent-submissions/*:refs/remotes/{remote_name}/agent-submissions/*"
+        if adapter is None:
+            expected_url = remote_path
+        else:
+            expected_url = f"{ssh_host}:{remote_path}"
+        error = configure(repo, expected_url, refspec)
+        if error:
+            return error
+        for module_path, target_name, _checkout, _pinned in modules:
+            module_repo = os.path.join(repo, module_path)
+            module_remote = os.path.join(project_mirror_dir, target_name)
+            error = configure(module_repo, f"{ssh_host}:{module_remote}", refspec)
+            if error:
+                return error
+        return {"status": "ok", "repo_path": repo, "remote": remote_name, "url": expected_url, "submodules_configured": len(modules)}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+@mcp.tool()
 async def list_agent_submissions(agent_id: str | None = None) -> dict[str, Any]:
     """List immutable submissions in the active local or remote agent store."""
     remote = _remote_adapter()
