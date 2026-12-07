@@ -407,20 +407,47 @@ async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str
     if _git_command(repo, ["status", "--porcelain=v1", "--untracked-files=all"]).stdout.strip():
         return {"status": "error", "message": "Repository must be clean before merging."}
     remote = mcp_agent._remote_adapter()
-    if remote is None:
-        return {"status": "error", "message": "Submission merge requires remote mode."}
     try:
-        metadata = remote.get_submission(agent_id, version)
-        expected_ref = metadata.get("ref")
+        if remote is None:
+            # Local submissions live in the controller state and its project mirror;
+            # never consult the deployment-only tgit-submissions remote in local mode.
+            controller = mcp_agent._controller()
+            agent = controller.store.get_metadata(agent_id)
+            mirror = os.path.realpath(agent["project_mirror"])
+            state_root = mcp_agent._STATE_ROOT
+            identity = agent_id
+            metadata_path = state_root / "submissions" / identity / f"v{version}.json"
+            if metadata_path.is_symlink() or not metadata_path.is_file():
+                return {"status": "error", "message": "Submission version metadata is missing."}
+            import json
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if not isinstance(metadata, dict) or metadata.get("agent_id") != agent_id or metadata.get("version") != version:
+                return {"status": "error", "message": "Submission version identity mismatch."}
+            expected_head = metadata.get("commit_id")
+            expected_ref = metadata.get("ref")
+            expected_id = f"{agent_id}-v{version}"
+            if expected_ref != f"refs/agent-submissions/{agent_id}/v{version}" or not isinstance(expected_head, str) or metadata.get("submission_id") != f"{agent_id}-v{version}":
+                return {"status": "error", "message": "Submission identity/ref mismatch."}
+            fetch = _git_command(repo, ["fetch", "--no-tags", mirror, f"{expected_ref}:refs/agent-submissions/{expected_id}"])
+            if fetch.returncode:
+                return {"status": "error", "message": "Failed to fetch submission ref from local mirror.", "stderr": fetch.stderr}
+            head = _git_command(repo, ["rev-parse", "--verify", f"refs/agent-submissions/{expected_id}^{{commit}}"])
+            if head.returncode or head.stdout.strip() != expected_head:
+                return {"status": "error", "message": "Fetched submission head does not match metadata."}
+            metadata["submitted_head"] = expected_head
+        else:
+            metadata = remote.get_submission(agent_id, version)
+            expected_ref = metadata.get("ref")
         expected_id = f"{agent_id}-v{version}"
-        if metadata.get("submission_id") != expected_id or expected_ref != f"refs/agent-submissions/{agent_id}/v{version}":
-            return {"status": "error", "message": "Submission identity/ref mismatch."}
-        fetch = _git_command(repo, ["fetch", "--no-tags", SUBMISSION_REMOTE_NAME, f"{expected_ref}:refs/remotes/tgit-submissions/agent-submissions/{expected_id}"])
-        if fetch.returncode:
-            return {"status": "error", "message": "Failed to fetch submission ref.", "stderr": fetch.stderr}
-        head = _git_command(repo, ["rev-parse", "--verify", f"refs/remotes/tgit-submissions/agent-submissions/{expected_id}^{{commit}}"])
-        if head.returncode or head.stdout.strip() != metadata.get("submitted_head"):
-            return {"status": "error", "message": "Fetched submission head does not match metadata."}
+        if remote is not None:
+            if metadata.get("submission_id") != expected_id or expected_ref != f"refs/agent-submissions/{agent_id}/v{version}":
+                return {"status": "error", "message": "Submission identity/ref mismatch."}
+            fetch = _git_command(repo, ["fetch", "--no-tags", SUBMISSION_REMOTE_NAME, f"{expected_ref}:refs/remotes/tgit-submissions/agent-submissions/{expected_id}"])
+            if fetch.returncode:
+                return {"status": "error", "message": "Failed to fetch submission ref.", "stderr": fetch.stderr}
+            head = _git_command(repo, ["rev-parse", "--verify", f"refs/remotes/tgit-submissions/agent-submissions/{expected_id}^{{commit}}"])
+            if head.returncode or head.stdout.strip() != metadata.get("submitted_head"):
+                return {"status": "error", "message": "Fetched submission head does not match metadata."}
         merge = _git_command(repo, ["merge", "--no-edit", head.stdout.strip()])
         if merge.returncode:
             return {"status": "error", "message": "Merge conflict; recover with git merge --abort (or resolve and commit).", "stderr": merge.stderr, "stdout": merge.stdout, "merge_started": True}
@@ -428,8 +455,13 @@ async def merge_agent_submission(agent_id: str, version: int = 1, repo_path: str
         outcomes = []
         async def lifecycle(source_id):
             try:
-                stop = await asyncio.to_thread(remote.stop, source_id)
-                ack = await mcp_agent.acknowledge_agent_patch_applied(source_id)
+                if remote is None:
+                    controller = mcp_agent._controller()
+                    stop = await controller.stop_agent(source_id)
+                    ack = await controller.acknowledge_submitted_patch_applied(source_id)
+                else:
+                    stop = await asyncio.to_thread(remote.stop, source_id)
+                    ack = await mcp_agent.acknowledge_agent_patch_applied(source_id)
                 return {"agent_id": source_id, "status": "ok", "stop": stop, "acknowledgement": ack}
             except Exception as exc:
                 return {"agent_id": source_id, "status": "error", "message": str(exc)}
