@@ -530,7 +530,7 @@ class AgentController:
                     self.runtime_layout.mounts,
                     self.runtime_layout.symlinks,
                 ),
-                project_mirror=mirror,
+                project_mirror=mirror or local_mirror,
             )
             log_path = self.log_root / f"{agent_id}.log"
             log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

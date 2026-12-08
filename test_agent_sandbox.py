@@ -308,7 +308,7 @@ def test_controller_socket_is_added_as_a_mount(tmp_path: Path) -> None:
     assert "/run/agent-controller.sock" in result.argv
 
 
-def test_project_mirror_is_bound_read_only_at_alternates_path(tmp_path: Path) -> None:
+def test_project_mirror_is_bound_read_only_for_fetches(tmp_path: Path) -> None:
     project = tmp_path / "home" / "user" / "project"
     project.mkdir(parents=True)
     snapshot = _snapshot(project, tmp_path / "snapshot" / "project")
