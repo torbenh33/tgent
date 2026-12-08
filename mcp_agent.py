@@ -72,8 +72,9 @@ async def setup_agent_submission_remote(repo_path: str = ".") -> dict[str, Any]:
             return {"status": "error", "message": str(exc)}
     else:
         try:
-            import hashlib
-            local_mirror = Path(_STATE_ROOT) / "project-mirrors" / hashlib.sha256(str(Path(repo).resolve()).encode("utf-8")).hexdigest()[:16] / "root"
+            from remote_agent_adapter import _project_name
+            project_name = _project_name(Path(repo).resolve())
+            local_mirror = Path(_STATE_ROOT) / "project-mirrors" / project_name / "root"
             if local_mirror.is_symlink() or not local_mirror.is_dir():
                 raise RuntimeError("Managed local project mirror is unavailable")
             remote_path = str(local_mirror)

@@ -361,10 +361,17 @@ class AgentController:
             mirrors_root.mkdir(mode=0o700, parents=True, exist_ok=True)
             if mirrors_root.is_symlink() or not mirrors_root.is_dir():
                 raise AgentControllerError("Managed project mirror root must not be a symlink")
-            key = hashlib.sha256(str(self.project_root.resolve()).encode("utf-8")).hexdigest()[:16]
-            # Match the remote mirror layout (project-name/root), which is
-            # also the publication callback's managed-mirror contract.
-            local_project_dir = mirrors_root / key
+            # Use the same readable project identifier as remote starts. The
+            # remote convention replaces path separators with underscores;
+            # using the resolved checkout path keeps distinct same-basename
+            # checkouts distinct without opaque hashes.
+            from remote_agent_adapter import _project_name
+            project_name = _project_name(self.project_root.resolve())
+            if not project_name or project_name in {".", ".."} or Path(project_name).name != project_name:
+                raise AgentControllerError("Could not derive a safe managed project name")
+            local_project_dir = mirrors_root / project_name
+            if local_project_dir.exists() and not local_project_dir.is_dir():
+                raise AgentControllerError("Managed project name collides with a non-directory")
             local_project_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             if local_project_dir.is_symlink() or not local_project_dir.is_dir():
                 raise AgentControllerError("Managed project mirror directory must not be a symlink")
@@ -463,7 +470,7 @@ class AgentController:
                 "updated_at": time.time(),
                 "base_commit": snapshot.base_commit,
                 **({"project_mirror": str(mirror), "project_name": _project_name} if mirror else {}),
-                **({"project_mirror": str(local_mirror)} if local_mirror else {}),
+                **({"project_mirror": str(local_mirror), "project_name": project_name} if local_mirror else {}),
                 "runtime_version": self.runtime_version,
                 "snapshot_root": str(snapshot.root),
                 "snapshot_project": str(snapshot.project_root),

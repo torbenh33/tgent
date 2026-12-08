@@ -23,7 +23,7 @@ def test_local_setup_configures_distinct_mirror_remote(tmp_path, monkeypatch):
     project = tmp_path / "project"
     repo(project)
     state = tmp_path / "state"
-    mirror = state / "project-mirrors" / __import__("hashlib").sha256(str(project.resolve()).encode()).hexdigest()[:16] / "root"
+    mirror = state / "project-mirrors" / str(project.resolve()).replace("/", "_") / "root"
     mirror.mkdir(parents=True)
     git(mirror, "init", "--bare", "-q")
     monkeypatch.setattr(mcp_agent, "_STATE_ROOT", state)
