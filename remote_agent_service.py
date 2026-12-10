@@ -934,9 +934,28 @@ class RemoteAgentService:
                     if stored != raw_message:
                         raise RuntimeError(f"Remote inbox item identity collision: {item_id}")
             durable = []
-            for item_id in box.keys():
-                if item_id.startswith(("event-", "patch-")) and "S" not in box.get_flags(item_id):
-                    durable.append({"item_id": item_id, "message": box.get_bytes(item_id).decode("utf-8", "surrogateescape")})
+            # Items moved to cur have already been seen/acted on. Only new
+            # messages are pending for delivery; read the directory directly
+            # to avoid Maildir lookups repeatedly refreshing its index.
+            for folder_name in ("new",):
+                folder = root / folder_name
+                try:
+                    paths = tuple(folder.iterdir())
+                except FileNotFoundError:
+                    continue
+                for path in paths:
+                    try:
+                        if path.is_symlink() or not path.is_file():
+                            continue
+                        key, marker, flags = path.name.partition(":2,")
+                        if not key.startswith(("event-", "patch-")) or (marker and "S" in flags):
+                            continue
+                        durable.append({
+                            "item_id": key,
+                            "message": path.read_bytes().decode("utf-8", "surrogateescape"),
+                        })
+                    except (FileNotFoundError, OSError):
+                        continue
         finally:
             box.close()
         event_by_id = {event.get("event_id"): event for event in events}
