@@ -565,13 +565,34 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     # Mboxes are immutable per-version materializations.
     assert result["events"][0]["message"]
     assert "Message-ID" in result["events"][0]["message"]
+    from pathlib import Path
+    inbox = Path(str(service.config.state_dir).rsplit("/", 1)[0]) / "list-inbox"
+    stable_event = inbox / "new" / "event-event-1"
+    assert stable_event.read_bytes().decode("utf-8", "surrogateescape") == result["events"][0]["message"]
+    stable_files_before = {path.name: path.read_bytes() for path in (inbox / "new").iterdir()}
+    assert "event-event-1" in {item["item_id"] for item in result["items"]}
     assert result["submissions"][0]["mbox"]
     email = __import__("email")
     event_message = email.message_from_string(result["events"][0]["message"], policy=email.policy.default)
     assert "Event: start\nEvent ID: event-1\n" in event_message.get_content()
     assert f"Base commit: {base}" in event_message.get_content()
     assert f"Task:\n{task}" in event_message.get_content()
-    repeated = asyncio.run(service._fetch_pending_agent_mail({}))
+    # Re-fetch must not invoke Maildir mutation or lookup APIs: insertion is
+    # by stable filename and the pending lifecycle message remains available.
+    import mailbox
+    original_add = mailbox.Maildir.add
+    original_remove = mailbox.Maildir.remove
+    def unexpected_mutation(*args, **kwargs):
+        raise AssertionError("repeat fetch mutated Maildir through Maildir API")
+    mailbox.Maildir.add = unexpected_mutation
+    mailbox.Maildir.remove = unexpected_mutation
+    try:
+        repeated = asyncio.run(service._fetch_pending_agent_mail({}))
+    finally:
+        mailbox.Maildir.add = original_add
+        mailbox.Maildir.remove = original_remove
+    assert {path.name: path.read_bytes() for path in (inbox / "new").iterdir()} == stable_files_before
+    assert "event-event-1" in {item["item_id"] for item in repeated["items"]}
     assert repeated["submissions"][0]["mbox"] == result["submissions"][0]["mbox"]
     assert len(format_calls) == 1
     assert repeated["events"][0]["message"] == result["events"][0]["message"]

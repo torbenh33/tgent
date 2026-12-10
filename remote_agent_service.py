@@ -141,6 +141,43 @@ def _managed_directory(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
+def _insert_stable_inbox_item(root: Path, item_id: str, data: bytes) -> None:
+    """Atomically insert immutable bytes under a stable Maildir filename."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id):
+        raise RuntimeError("Invalid remote inbox item identity")
+    new_dir, cur_dir, tmp_dir = (root / name for name in ("new", "cur", "tmp"))
+    for directory in (new_dir, cur_dir, tmp_dir):
+        directory.mkdir(mode=0o700, exist_ok=True)
+    # Acknowledged Maildir files may carry flags after :2,. Check both states
+    # without Maildir's cache/lookup machinery and never rewrite existing mail.
+    matches = [path for directory in (new_dir, cur_dir) for path in directory.iterdir()
+               if path.name == item_id or path.name.startswith(item_id + ":2,")]
+    if matches:
+        if len(matches) != 1 or matches[0].is_symlink() or not matches[0].is_file() or matches[0].read_bytes() != data:
+            raise RuntimeError(f"Remote inbox item identity collision: {item_id}")
+        return
+    temporary = tmp_dir / f"{item_id}.{secrets.token_hex(12)}"
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            # Hard-link is exclusive: concurrent/retried inserts cannot replace
+            # a different immutable message already published at this identity.
+            os.link(temporary, new_dir / item_id)
+        except FileExistsError:
+            if (new_dir / item_id).read_bytes() != data:
+                raise RuntimeError(f"Remote inbox item identity collision: {item_id}")
+        directory_fd = os.open(new_dir, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _cleanup_list_inbox(root: Path, retention_days: int = 30, now: float | None = None) -> int:
     """Remove only old acknowledged Maildir files from this configured inbox."""
     if retention_days < 0:
@@ -935,7 +972,6 @@ class RemoteAgentService:
         _managed_directory(root)
         for folder in ("cur", "new", "tmp"):
             (root / folder).mkdir(mode=0o700, exist_ok=True)
-        box = mailbox.Maildir(root, create=True)
         try:
             candidates = []
             for event in events:
@@ -945,18 +981,8 @@ class RemoteAgentService:
                 if isinstance(submission.get("mbox"), str):
                     for index, message in enumerate(mbox_messages(submission["mbox"].encode("utf-8", "surrogateescape"))):
                         candidates.append((f"patch-{submission['agent_id']}-{submission['version']}-{index}", message))
-            existing = set(box.keys())
             for item_id, raw_message in candidates:
-                if item_id not in existing:
-                    stored_key = box.add(raw_message)
-                    if stored_key != item_id:
-                        box.remove(stored_key)
-                        box.add(raw_message)
-                    existing.add(item_id)
-                else:
-                    stored = box.get_bytes(item_id)
-                    if stored != raw_message:
-                        raise RuntimeError(f"Remote inbox item identity collision: {item_id}")
+                _insert_stable_inbox_item(root, item_id, raw_message)
             durable = []
             # Items moved to cur have already been seen/acted on. Only new
             # messages are pending for delivery; read the directory directly
@@ -980,8 +1006,8 @@ class RemoteAgentService:
                         })
                     except (FileNotFoundError, OSError):
                         continue
-        finally:
-            box.close()
+        except Exception:
+            raise
         event_by_id = {event.get("event_id"): event for event in events}
         submission_by_id = {(str(item.get("agent_id")), int(item.get("version", 1))): item for item in submissions if isinstance(item.get("agent_id"), str)}
         for item in durable:
