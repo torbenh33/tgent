@@ -340,6 +340,8 @@ def _install_mutt_sendmail(path: str) -> int:
     python = shlex.quote(os.path.abspath(sys.executable))
     script = shlex.quote(os.path.realpath(__file__))
     default_maildir = shlex.quote(str(DEFAULT_PATHS.mail_spool))
+    mailcap = Path.home() / ".mailcap"
+    mailcap_setting = shlex.quote(f'set mailcap_path="{mailcap}"')
     mutt_sendmail = str(target).replace("\\", "\\\\").replace('"', '\\"')
     sendmail_setting = shlex.quote(f'set sendmail="{mutt_sendmail}"')
     smtp_setting = shlex.quote('set smtp_url=""')
@@ -360,9 +362,16 @@ def _install_mutt_sendmail(path: str) -> int:
         "    maildir=${TGIT_REVIEW_MAILDIR:-}\n"
         f"    [ -n \"$maildir\" ] || maildir={default_maildir}\n"
         "fi\n"
-        f"exec mutt -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -f \"$maildir\" \"$@\"\n"
+        f"exec mutt -F /dev/null -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -e {mailcap_setting} -e 'set folder=\\\"$maildir\\\"' -e 'set spoolfile=\\\"$maildir\\\"' -e 'set mbox=\\\"$maildir\\\"' -e 'set pager=\\\"glow -p\\\"' -f \"$maildir\" \"$@\"\n"
     )
+    mailcap_entry = "text/markdown; glow -p %s; copiousoutput\ntext/plain; glow -p %s; copiousoutput\ntext/x-diff; delta --paging=always %s; copiousoutput\napplication/x-patch; delta --paging=always %s; copiousoutput\n"
     try:
+        existing = mailcap.read_text(encoding="utf-8") if mailcap.exists() else ""
+        present_types = {line.split(";", 1)[0].strip() for line in existing.splitlines() if ";" in line}
+        additions = [line for line in mailcap_entry.splitlines() if line.split(";", 1)[0] not in present_types]
+        if additions:
+            mailcap.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            mailcap.write_text(existing.rstrip() + "\n" + "\n".join(additions) + "\n", encoding="utf-8")
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=f".{target.name}-", dir=target.parent)
         try:

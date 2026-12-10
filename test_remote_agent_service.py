@@ -727,6 +727,7 @@ def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tm
     stops = [event for event in first if event["kind"] == "stop"]
     continuation = next(event for event in first if event["kind"] == "continuation")
     assert len({messages[event["event_id"]]["Message-ID"] for event in first}) == 6
+    assert all(messages[event["event_id"]].get_content_type() == "text/markdown" for event in first)
     starts_by_id = {event["event_id"]: event for event in starts}
     for stop in stops:
         linked_start = starts_by_id[stop["parent_event_id"]]
