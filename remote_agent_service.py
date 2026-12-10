@@ -26,6 +26,75 @@ import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
+
+def _lifecycle_message(event: dict[str, Any]) -> str:
+    message = email.message.EmailMessage()
+    message["Message-ID"] = f"<{event['event_id']}@tgit-agent.local>"
+    parent_id = event.get("parent_event_id")
+    if parent_id:
+        parent_mid = f"<{parent_id}@tgit-agent.local>"
+        message["In-Reply-To"] = parent_mid
+        refs = []
+        start_id = event.get("start_event_id")
+        if start_id and start_id != parent_id:
+            refs.append(f"<{start_id}@tgit-agent.local>")
+        refs.append(parent_mid)
+        message["References"] = " ".join(refs)
+    message["From"] = "agent <agent@localhost>"
+    message["To"] = "operator"
+    try:
+        timestamp = datetime.fromisoformat(event["event_time"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        timestamp = 0
+    message["Date"] = email.utils.formatdate(timestamp, localtime=True)
+    message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
+    details = event.get("details", {})
+    if event.get("kind") == "halt":
+        reason = details.get("stop_reason")
+        reason_text = {"awaiting_command": "Awaiting your command", "awaiting_operator": "Awaiting your response", "service_restart": "Service restarted; agent was halted (not awaiting a command)", "service_restarted": "Service restarted; agent was halted (not awaiting a command)"}.get(reason, reason or "Worker exited")
+        body = f"Event: halt\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\nReason: {reason_text}\n"
+        if details.get("question"):
+            body += f"Preceding message / question:\n{details['question']}\n"
+        body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\n"
+    elif event.get("kind") == "operator_question":
+        body = f"Agent {event['agent_id']} awaits your response.\n\nQuestion:\n{details.get('question', '')}\n\nReply using continue_agent for agent {event['agent_id']}; your message resumes the agent.\n"
+    else:
+        body = f"Event: {event['kind']}\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\n"
+        if event.get("kind") == "start":
+            body += f"Base commit: {details.get('base_commit', 'unknown')}\nTask:\n{details.get('task', '(not provided)')}\n"
+        elif event.get("kind") == "continuation":
+            body += f"Continuation messages:\n{details.get('messages', '(not provided)')}\n"
+        else:
+            body += f"Details: {json.dumps(details, ensure_ascii=False, default=str)[:8000]}\n"
+    message.set_content(body)
+    return message.as_string()
+
+
+def _atomic_materialization(path: Path, data: bytes) -> None:
+    """Durably publish one immutable serialized email artifact."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with temp.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            if path.read_bytes() != data:
+                raise RuntimeError(f"Materialized message collision: {path}")
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
 from agent_controller import AgentController
 from agent_sandbox import RuntimeManifest, SandboxError, RuntimeMount, SandboxRuntimeLayout
 from llm import LLMClient
@@ -45,7 +114,7 @@ from remote_agent_upload import RemoteUploadManager
 def _bounded_event_text(value: object, limit: int) -> str:
     """Normalize untrusted event text for durable metadata and plain-text mail."""
     text = str(value).replace("\\r", " ").replace("\\x00", "")
-    return text if len(text) <= limit else text[:limit] + "\\n[truncated]"
+    return text if len(text) <= limit else text[:limit] + "\n[truncated]"
 
 
 def mbox_messages(raw: bytes) -> list[bytes]:
@@ -498,18 +567,23 @@ class RemoteAgentService:
             except (KeyError, TypeError, ValueError):
                 pass
         event = {"event_id": event_id, "kind": kind, "agent_id": agent_id, "event_time": event_time.isoformat(), "state": status.get("state"), "details": details, "start_event_id": start_event_id, "parent_event_id": parent_event_id}
+        event["message"] = _lifecycle_message(event)
         path = events_dir / f"{event_id}.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, path)
+        _atomic_materialization(path, json.dumps(event, ensure_ascii=False).encode("utf-8"))
 
     def _acknowledge_event_mail(self, request):
         event_id = request["event_id"]
         path = Path(str(self.config.state_dir)) / "lifecycle-events" / f"{event_id}.json"
         event = json.loads(path.read_text(encoding="utf-8"))
+        if event.get("message_id") not in (None, request["message_id"]):
+            raise RuntimeError("Lifecycle message identity is immutable")
         event["message_id"] = request["message_id"]
-        event["materialized_at"] = datetime.now(timezone.utc).isoformat()
-        path.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
+        temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            temporary.write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
         return {"event_id": event_id, "materialized": True}
 
     def _acknowledge_mail_item(self, request):
@@ -651,7 +725,14 @@ class RemoteAgentService:
         return {"agents": await self.controller.list_agents()}
 
     def _generate_review_patch(self, agent_id: str, version: int) -> dict[str, Any]:
-        """Generate the compatibility mbox afresh from a published submission ref."""
+        """Return the immutable materialization for a published submission."""
+        identity = re.sub(r"[^A-Za-z0-9_-]", "-", agent_id)
+        artifact = Path(str(self.config.state_dir)) / "materialized-mail" / "patches" / identity / f"v{version}.json"
+        if artifact.is_file() and not artifact.is_symlink():
+            result = json.loads(artifact.read_text(encoding="utf-8"))
+            if result.get("agent_id") != agent_id:
+                raise RuntimeError("Submission materialization identity mismatch")
+            return result
         identity = re.sub(r"[^A-Za-z0-9_-]", "-", agent_id)
         metadata_dir = Path(str(self.config.state_dir)) / "submissions"
         metadata_path = metadata_dir / identity / f"v{version}.json"
@@ -760,7 +841,7 @@ class RemoteAgentService:
             message["In-Reply-To"] = message_ids[0]
             message["References"] = message_ids[0]
         reply_to = os.environ.get("TGIT_REVIEW_REPLY_TO", "agent <agent@localhost>").strip()
-        if not reply_to or "\\n" in reply_to or "\\r" in reply_to:
+        if not reply_to or "\n" in reply_to or "\\r" in reply_to:
             raise RuntimeError("TGIT_REVIEW_REPLY_TO must be a valid single-line identity")
         # Use the submitted head's commit time rather than fetch time. The mbox is
         # an artifact for a particular immutable submission: including wall-clock
@@ -792,7 +873,9 @@ class RemoteAgentService:
             finally:
                 box.close()
             raw = output_path.read_bytes()
-        return {"agent_id": agent_id, "submitted_head": head, "base_commit": base, "cover_letter_message": cover, "derived_from": metadata.get("derived_from", []), "submission_id": submission_id, "ref": ref, "state": registered.get("state"), "mbox": raw.decode("utf-8", "surrogateescape")}
+        result = {"agent_id": agent_id, "submitted_head": head, "base_commit": base, "cover_letter_message": cover, "derived_from": metadata.get("derived_from", []), "submission_id": submission_id, "ref": ref, "state": registered.get("state"), "mbox": raw.decode("utf-8", "surrogateescape")}
+        _atomic_materialization(artifact, json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        return result
 
     async def _fetch_pending_agent_mail(self, request):
         """Persist canonical messages in the remote inbox, then return unseen items."""
@@ -844,65 +927,6 @@ class RemoteAgentService:
             for event_path in sorted(events_dir.glob("*.json")):
                 try:
                     event = json.loads(event_path.read_text(encoding="utf-8"))
-                    if event.get("materialized_at"):
-                        continue
-                    if "message" not in event:
-                        message = email.message.EmailMessage()
-                        message["Message-ID"] = event.get("message_id") or f"<{event['event_id']}@tgit-agent.local>"
-                        events_by_id = {}
-                        for related_path in events_dir.glob("*.json"):
-                            try:
-                                related = json.loads(related_path.read_text(encoding="utf-8"))
-                                events_by_id[related.get("event_id")] = related
-                            except (OSError, ValueError):
-                                continue
-                        parent_id = event.get("parent_event_id")
-                        if parent_id:
-                            parent = events_by_id.get(parent_id)
-                            if parent:
-                                parent_mid = f"<{parent_id}@tgit-agent.local>"
-                                message["In-Reply-To"] = parent_mid
-                                ancestry = []
-                                start_id = event.get("start_event_id")
-                                if start_id and start_id != parent_id:
-                                    ancestry.append(f"<{start_id}@tgit-agent.local>")
-                                ancestry.append(parent_mid)
-                                message["References"] = " ".join(ancestry)
-                        message["From"] = "agent <agent@localhost>"
-                        message["To"] = "operator"
-                        try:
-                            event_timestamp = datetime.fromisoformat(event["event_time"]).timestamp()
-                        except (KeyError, TypeError, ValueError):
-                            event_timestamp = 0
-                        message["Date"] = email.utils.formatdate(event_timestamp, localtime=True)
-                        message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
-                        details = event.get('details', {})
-                        if event.get('kind') == 'halt':
-                            reason = details.get("stop_reason")
-                            if reason == "awaiting_command":
-                                reason_text = "Awaiting your command"
-                            elif reason == "awaiting_operator":
-                                reason_text = "Awaiting your response"
-                            elif reason in {"service_restart", "service_restarted"}:
-                                reason_text = "Service restarted; agent was halted (not awaiting a command)"
-                            else:
-                                reason_text = reason or "Worker exited"
-                            body = f"Event: halt\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\nReason: {reason_text}\n"
-                            if details.get('question'):
-                                body += f"Preceding message / question:\n{details['question']}\n"
-                            body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\n"
-                        elif event.get('kind') == 'operator_question':
-                            body = f"Agent {event['agent_id']} awaits your response.\n\nQuestion:\n{details.get('question', '')}\n\nReply using continue_agent for agent {event['agent_id']}; your message resumes the agent.\n"
-                        else:
-                            body = f"Event: {event['kind']}\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event['state']}\n"
-                            if event.get('kind') == 'start':
-                                body += f"Base commit: {details.get('base_commit', 'unknown')}\nTask:\n{details.get('task', '(not provided)')}\n"
-                            elif event.get('kind') == 'continuation':
-                                body += f"Continuation messages:\n{details.get('messages', '(not provided)')}\n"
-                            else:
-                                body += f"Details: {json.dumps(details, ensure_ascii=False, default=str)[:8000]}\n"
-                        message.set_content(body)
-                        event["message"] = message.as_string()
                     events.append(event)
                 except Exception as err:
                     events.append({"event_id": event_path.stem, "error": str(err)})

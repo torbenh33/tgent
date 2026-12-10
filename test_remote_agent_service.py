@@ -535,8 +535,22 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     events = service.config.state_dir / "lifecycle-events"
     events.mkdir()
     task, base = "Implement a carefully scoped feature", "a" * 40
-    (events / "event-1.json").write_text(json.dumps({"event_id": "event-1", "kind": "start", "agent_id": "agent-review", "event_time": "now", "state": "running", "details": {"task": task, "base_commit": base}}))
-    result = asyncio.run(service._fetch_pending_agent_mail({}))
+    from remote_agent_service import _lifecycle_message
+    event = {"event_id": "event-1", "kind": "start", "agent_id": "agent-review", "event_time": "2025-01-01T00:00:00+00:00", "state": "running", "details": {"task": task, "base_commit": base}, "start_event_id": "event-1", "parent_event_id": None}
+    event["message"] = _lifecycle_message(event)
+    (events / "event-1.json").write_text(json.dumps(event))
+    import remote_agent_service as remote_service_module
+    original_run = remote_service_module.subprocess.run
+    format_calls = []
+    def counting_run(command, *args, **kwargs):
+        if "format-patch" in command:
+            format_calls.append(command)
+        return original_run(command, *args, **kwargs)
+    remote_service_module.subprocess.run = counting_run
+    try:
+        result = asyncio.run(service._fetch_pending_agent_mail({}))
+    finally:
+        remote_service_module.subprocess.run = original_run
     assert result["submissions"][0]["mbox"]
     first_mbox = result["submissions"][0]["mbox"]
     import tempfile
@@ -548,7 +562,7 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     assert cover_message["In-Reply-To"] == event_mid
     assert cover_message["References"] == event_mid
     assert cover_message["Message-ID"] != event_mid
-    # Mboxes are ephemeral response data; no patches_dir/artifact file exists.
+    # Mboxes are immutable per-version materializations.
     assert result["events"][0]["message"]
     assert "Message-ID" in result["events"][0]["message"]
     assert result["submissions"][0]["mbox"]
@@ -559,14 +573,17 @@ def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
     assert f"Task:\n{task}" in event_message.get_content()
     repeated = asyncio.run(service._fetch_pending_agent_mail({}))
     assert repeated["submissions"][0]["mbox"] == result["submissions"][0]["mbox"]
+    assert len(format_calls) == 1
+    assert repeated["events"][0]["message"] == result["events"][0]["message"]
     # Immutable submission refs must yield byte-identical artifacts over time;
     # changing the cover makes a genuinely new submission artifact.
     metadata_path = service.config.state_dir / "submissions" / "agent-review" / "v1.json"
     metadata = json.loads(metadata_path.read_text())
+    original_bytes = first_mbox.encode("utf-8", "surrogateescape")
     metadata["cover_letter_message"] += " Updated."
     metadata_path.write_text(json.dumps(metadata))
     changed = asyncio.run(service._fetch_pending_agent_mail({}))
-    assert changed["submissions"][0]["mbox"] != result["submissions"][0]["mbox"]
+    assert changed["submissions"][0]["mbox"].encode("utf-8", "surrogateescape") == original_bytes
     # A new published submission has its own source version, not a local
     # revision of the first immutable submission.
     new_metadata = dict(metadata, submission_id="agent-review-v2", ref="refs/agent-submissions/agent-review/v2")
