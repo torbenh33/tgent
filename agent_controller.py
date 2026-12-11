@@ -200,6 +200,7 @@ class AgentController:
         self.list_inbox_path = Path(os.environ.get("TGIT_REVIEW_LIST_INBOX") or state_path / "tgit-review" / "list-inbox").expanduser()
         self.model_callback = model_callback
         self.patch_submit_callback = patch_submit_callback
+        self.lifecycle_callback = None
         self.sandbox_policy = sandbox_policy
         self.worker_command = worker_command or (sys.executable, "-m", "agent_worker")
         self.runtime_version = runtime_version
@@ -919,13 +920,20 @@ class AgentController:
         if runtime.runtime_timer is not None:
             runtime.runtime_timer.cancel()
         if metadata.get("state") not in {"stopped", "failed", "reaped"}:
-            self.store.update_metadata(
+            final_state = "stopped" if runtime.stop_requested else ("failed" if process.returncode else "halted")
+            metadata = self.store.update_metadata(
                 agent_id,
                 {
-                    "state": "stopped" if runtime.stop_requested else ("failed" if process.returncode else "halted"),
+                    "state": final_state,
+                    "stop_reason": "operator_stopped" if runtime.stop_requested else metadata.get("stop_reason"),
                     "exit_code": process.returncode,
                 },
             )
+            callback = self.lifecycle_callback
+            if not runtime.stop_requested and final_state == "halted" and callable(callback):
+                result = callback(agent_id, metadata)
+                if inspect.isawaitable(result):
+                    await result
         await runtime.ipc.stop()
 
     def _charge_runtime(self, agent_id: str, runtime: _AgentRuntime) -> None:

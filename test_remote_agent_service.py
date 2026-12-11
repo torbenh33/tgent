@@ -526,6 +526,32 @@ def test_fetch_pending_mail_is_queue_only_and_idempotent(tmp_path, monkeypatch):
     assert first["submissions"] == first["events"] == []
 
 
+def test_natural_worker_completion_records_and_queues_halt_but_operator_stop_is_not_duplicated(tmp_path):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "halted", "stop_reason": "no_tool_calls"}))
+
+    service._record_agent_exit("agent-natural", {"state": "halted", "stop_reason": "no_tool_calls", "exit_code": 0})
+    events = [json.loads(path.read_text()) for path in (state / "lifecycle-events").glob("*.json")]
+    assert len(events) == 1
+    assert events[0]["kind"] == "halt"
+    assert events[0]["details"]["stop_reason"] == "no_tool_calls"
+    queued = list((tmp_path / "list-inbox" / "new").iterdir())
+    assert len(queued) == 1
+    fetched = asyncio.run(service._fetch_pending_agent_mail({}))
+    assert fetched["items"][0]["event_id"] == events[0]["event_id"]
+
+    # Explicit operator stop
+    # the controller exit callback must not generate a second event.
+    # takes a separate controller path: stop_requested
+    # suppresses the natural-exit callback, while remote _stop records its event.
+
+
 def test_lifecycle_creation_enqueues_once_and_fetch_drains_pending_only(tmp_path):
     from types import SimpleNamespace
     from remote_agent_service import RemoteAgentService

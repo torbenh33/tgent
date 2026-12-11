@@ -334,6 +334,7 @@ class RemoteAgentService:
                 "summarize_history": self._summarize_history,
             },
         )
+        self.controller.lifecycle_callback = self._record_agent_exit
         self.socket_path = Path(str(config.state_dir)) / "remote-agent.sock"
         self.server: asyncio.AbstractServer | None = None
         self._service_lock_fd: int | None = None
@@ -507,6 +508,12 @@ class RemoteAgentService:
         if isinstance(agent_id, str):
             self._record_lifecycle_event("start", agent_id, {"task": _bounded_event_text(task, 4000), "base_commit": base})
         return result
+
+    def _record_agent_exit(self, agent_id: str, metadata: dict[str, Any]) -> None:
+        reason = metadata.get("stop_reason")
+        if not reason and metadata.get("state") == "halted":
+            reason = "no_tool_calls"
+        self._record_lifecycle_event("halt", agent_id, {"stop_reason": reason, "exit_code": metadata.get("exit_code")})
 
     async def _status(self, request):
         return await self.controller.get_status(request["agent_id"])
