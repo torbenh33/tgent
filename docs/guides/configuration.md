@@ -179,7 +179,7 @@ The repository does not include a muttrc. Install the project's wrapper (from th
 python mcp_tgit_review.py --install-mutt-sendmail "$HOME/.local/bin/tgit-review-mutt"
 ```
 
-The executable is both a launcher and Mutt's sendmail hook. Invoked without arguments, it opens the review Maildir (by default `$XDG_STATE_HOME/tgit-review/incoming`, or `~/.local/state/tgit-review/incoming`; `TGIT_REVIEW_MAILDIR` overrides it). Invoked with Mutt's sendmail flags, it captures the composed message into that local Maildir. It does not deliver externally. Use this dedicated profile/launcher for review only, never as your normal email transport.
+The executable is both a launcher and Mutt's sendmail hook. Invoked without arguments, it opens the review Maildir (by default `$XDG_STATE_HOME/tgit-review/incoming`, or `~/.local/state/tgit-review/incoming`; `TGIT_REVIEW_MAILDIR` overrides it). The launcher starts Mutt with `-F /dev/null`, isolating it from normal Mutt settings such as a provider-synced sent-mail folder. Lifecycle notifications are labeled `text/markdown`; configure a Markdown-capable pager/mailcap handler if desired. Invoked with Mutt's sendmail flags, it captures the composed message into that local Maildir. It does not deliver externally. Use this dedicated profile/launcher for review only, never as your normal email transport.
 
 Example `~/.muttrc-review` (replace the wrapper path; the mailbox path here tracks the same default/override):
 
