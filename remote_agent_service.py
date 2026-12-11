@@ -145,6 +145,7 @@ def _insert_stable_inbox_item(root: Path, item_id: str, data: bytes) -> None:
     """Atomically insert immutable bytes under a stable Maildir filename."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id):
         raise RuntimeError("Invalid remote inbox item identity")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     new_dir, cur_dir, tmp_dir = (root / name for name in ("new", "cur", "tmp"))
     for directory in (new_dir, cur_dir, tmp_dir):
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -439,7 +440,13 @@ class RemoteAgentService:
 
     async def _submit_patch(self, snapshot, params: dict[str, Any]) -> dict[str, Any]:
         """Publish a submitted commit into the project bare mirror."""
-        return publish_submission({**params, "_work_repository": str(snapshot.project_root)}, state_dir=Path(str(self.config.state_dir)), project_root_dir=Path(str(self.config.project_root_dir)))
+        result = publish_submission({**params, "_work_repository": str(snapshot.project_root)}, state_dir=Path(str(self.config.state_dir)), project_root_dir=Path(str(self.config.project_root_dir)))
+        generated = self._generate_review_patch(params["agent_id"], result["version"])
+        inbox = Path(str(getattr(self.config, "list_inbox", Path(str(self.config.state_dir).rsplit("/", 1)[0]) / "list-inbox")))
+        for index, message in enumerate(mbox_messages(generated["mbox"].encode("utf-8", "surrogateescape"))):
+            item_id = f"patch-{params['agent_id']}-{result['version']}-{index}"
+            _insert_stable_inbox_item(inbox, item_id, message)
+        return result
 
 
 
@@ -607,6 +614,8 @@ class RemoteAgentService:
         event["message"] = _lifecycle_message(event)
         path = events_dir / f"{event_id}.json"
         _atomic_materialization(path, json.dumps(event, ensure_ascii=False).encode("utf-8"))
+        inbox = Path(str(getattr(self.config, "list_inbox", Path(str(self.config.state_dir).rsplit("/", 1)[0]) / "list-inbox")))
+        _insert_stable_inbox_item(inbox, f"event-{event_id}", event["message"].encode("utf-8", "surrogateescape"))
 
     def _acknowledge_event_mail(self, request):
         event_id = request["event_id"]
@@ -801,7 +810,7 @@ class RemoteAgentService:
         if not isinstance(submission_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,132}", submission_id) or submission_id != f"{agent_id}-v{version}":
             raise RuntimeError("Submission ID metadata is invalid")
 
-        generated = subprocess.run(("git", "--git-dir", str(mirror), "format-patch", "--stdout", "--thread=shallow", "--numbered", "--cover-letter", f"{base}..{head}"), capture_output=True, timeout=60)
+        generated = subprocess.run(("git", "--git-dir", str(mirror), "-c", "user.name=Agent", "-c", "user.email=agent@localhost", "format-patch", "--stdout", "--thread=shallow", "--numbered", "--cover-letter", f"{base}..{head}"), capture_output=True, timeout=60)
         if generated.returncode or not generated.stdout:
             raise RuntimeError("Could not generate review mbox from submitted commit series")
         raw = generated.stdout
@@ -915,118 +924,27 @@ class RemoteAgentService:
         return result
 
     async def _fetch_pending_agent_mail(self, request):
-        """Persist canonical messages in the remote inbox, then return unseen items."""
-        submissions = []
-        metadata_dir = Path(str(self.config.state_dir)) / "submissions"
-        entries = []
-        for agent_dir in sorted(path for path in metadata_dir.iterdir() if path.is_dir() and not path.is_symlink()):
-            for path in sorted(agent_dir.glob("v[0-9]*.json")):
-                match = re.fullmatch(r"v([1-9][0-9]*)\.json", path.name)
-                if match:
-                    entries.append((path, int(match.group(1))))
-        for path, version in entries:
-            raw = None
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                agent_id = raw.get("agent_id") if isinstance(raw, dict) else None
-                if not isinstance(agent_id, str):
-                    raise RuntimeError("Submission metadata identity is invalid")
-                generated = self._generate_review_patch(agent_id, version)
-                submissions.append({**generated, "version": version, "agent_id": agent_id})
-            except Exception as err:
-                submissions.append({"agent_id": raw.get("agent_id") if isinstance(raw, dict) else None, "version": version, "error": str(err)})
-        events = []
-        events_dir = Path(str(self.config.state_dir)) / "lifecycle-events"
-        events_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if events_dir.is_dir():
-            # Discover natural worker halts from durable metadata (worker exit
-            # does not pass through the explicit stop handler). updated_at is
-            # the persisted state-entry version and keeps reconciliation stable.
-            known_halts = set()
-            for candidate in events_dir.glob("*.json"):
-                try:
-                    prior = json.loads(candidate.read_text(encoding="utf-8"))
-                    if prior.get("kind") == "halt":
-                        known_halts.add((prior.get("agent_id"), prior.get("details", {}).get("state_revision")))
-                except (OSError, ValueError):
-                    continue
-            state_root = getattr(self.controller.store, "state_root", None)
-            if state_root is not None:
-                for metadata_path in Path(state_root).glob("*/metadata.json"):
-                    if metadata_path.is_symlink() or not metadata_path.is_file():
-                        continue
-                    agent_id = metadata_path.parent.name
-                    metadata = self.controller.store.get_metadata(agent_id)
-                    revision = metadata.get("updated_at")
-                    if metadata.get("state") in {"halted", "awaiting_operator"} and revision is not None and (agent_id, revision) not in known_halts:
-                        stop_reason = metadata.get("stop_reason") or ("awaiting_operator" if metadata.get("state") == "awaiting_operator" else "service_restart")
-                        self._record_lifecycle_event("halt", agent_id, {"stop_reason": stop_reason, "question": metadata.get("operator_question") or self._preceding_agent_message(agent_id), "state_revision": revision})
-            for event_path in sorted(events_dir.glob("*.json")):
-                try:
-                    event = json.loads(event_path.read_text(encoding="utf-8"))
-                    events.append(event)
-                except Exception as err:
-                    events.append({"event_id": event_path.stem, "error": str(err)})
-        events.sort(key=lambda item: item.get("event_time", ""))
+        """Read queued message bytes only; never materialize historical metadata."""
         root = Path(str(getattr(self.config, "list_inbox", Path(str(self.config.state_dir).rsplit("/", 1)[0]) / "list-inbox")))
         _managed_directory(root)
-        for folder in ("cur", "new", "tmp"):
-            (root / folder).mkdir(mode=0o700, exist_ok=True)
-        try:
-            candidates = []
-            for event in events:
-                if "message" in event:
-                    candidates.append((f"event-{event['event_id']}", event["message"].encode("utf-8", "surrogateescape")))
-            for submission in submissions:
-                if isinstance(submission.get("mbox"), str):
-                    for index, message in enumerate(mbox_messages(submission["mbox"].encode("utf-8", "surrogateescape"))):
-                        candidates.append((f"patch-{submission['agent_id']}-{submission['version']}-{index}", message))
-            for item_id, raw_message in candidates:
-                _insert_stable_inbox_item(root, item_id, raw_message)
-            durable = []
-            # Items moved to cur have already been seen/acted on. Only new
-            # messages are pending for delivery; read the directory directly
-            # to avoid Maildir lookups repeatedly refreshing its index.
-            for folder_name in ("new",):
-                folder = root / folder_name
-                try:
-                    paths = tuple(folder.iterdir())
-                except FileNotFoundError:
-                    continue
-                for path in paths:
-                    try:
-                        if path.is_symlink() or not path.is_file():
-                            continue
-                        key, marker, flags = path.name.partition(":2,")
-                        if not key.startswith(("event-", "patch-")) or (marker and "S" in flags):
-                            continue
-                        durable.append({
-                            "item_id": key,
-                            "message": path.read_bytes().decode("utf-8", "surrogateescape"),
-                        })
-                    except (FileNotFoundError, OSError):
-                        continue
-        except Exception:
-            raise
-        event_by_id = {event.get("event_id"): event for event in events}
-        submission_by_id = {(str(item.get("agent_id")), int(item.get("version", 1))): item for item in submissions if isinstance(item.get("agent_id"), str)}
-        for item in durable:
-            parts = item["item_id"].split("-")
-            if parts[0] == "event":
-                item["kind"] = "event"
-                item["event_id"] = parts[1]
+        folder = root / "new"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        items = []
+        for path in tuple(folder.iterdir()):
+            if path.is_symlink() or not path.is_file():
+                continue
+            key = path.name.partition(":2,")[0]
+            if not key.startswith(("event-", "patch-")):
+                continue
+            item = {"item_id": key, "message": path.read_bytes().decode("utf-8", "surrogateescape")}
+            if key.startswith("event-"):
+                item.update(kind="event", event_id=key[len("event-"):])
             else:
-                item["kind"] = "patch"
-                match = re.fullmatch(r"patch-(.+)-([1-9][0-9]*)-[0-9]+", item["item_id"])
+                match = re.fullmatch(r"patch-(.+)-([1-9][0-9]*)-([0-9]+)", key)
                 if match:
-                    item["agent_id"] = match.group(1)
-                    item["version"] = int(match.group(2))
-        try:
-            retention = _list_inbox_retention_days()
-            _cleanup_list_inbox(root, retention)
-        except (OSError, ValueError, RuntimeError):
-            logging.getLogger(__name__).warning("Remote list inbox retention cleanup failed", exc_info=True)
-        return {"submissions": submissions, "events": events, "items": durable}
+                    item.update(kind="patch", agent_id=match.group(1), version=int(match.group(2)))
+            items.append(item)
+        return {"submissions": [], "events": [], "items": items}
 
     async def _dispatch(self, message: object) -> dict[str, object]:
         request_id = message.get("request_id") if isinstance(message, dict) else None

@@ -526,7 +526,7 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
         items = pending.get("items", [])
     except Exception as err:
         return {"status": "error", "message": str(err), "agents": []}
-    if not patches and not pending["events"]:
+    if not patches and not pending["events"] and not items:
         return {"status": "ok", "submissions": [], "events": []}
     results: list[dict[str, Any]] = []
     review_module = importlib.import_module("mcp_tgit_review")
@@ -575,10 +575,6 @@ async def _fetch_pending_agent_mail() -> dict[str, Any]:
             event_results.append({"event_id": event.get("event_id"), "status": "error", "message": str(err)})
     for item in items:
         try:
-            if item.get("kind") == "patch":
-                match = next((patch for patch in patches if patch.get("agent_id") == item.get("agent_id") and patch.get("version") == item.get("version")), None)
-                if match is None or match.get("status") != "ok":
-                    raise RuntimeError("Patch validation/import did not complete successfully")
             raw = item.get("message")
             if not isinstance(raw, str):
                 raise ValueError("Remote inbox item has no serialized message")
@@ -672,7 +668,7 @@ async def _run() -> None:
 
 async def _mail_pump_loop() -> None:
     """Poll remote mail every configured interval while the MCP server is running."""
-    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30")))
+    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "300")))
     while True:
         try:
             await _pump_remote_agent_mail()

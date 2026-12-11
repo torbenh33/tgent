@@ -277,6 +277,12 @@ def test_submit_patch_generates_and_stores_mbox_without_local_review_export(
     with pytest.raises(RuntimeError, match="does not identify a commit"):
         submit(tree, "tree object", version=5)
     assert review_mail.read_bytes() == b"operator review mail\n"
+    inbox = tmp_path / "list-inbox" / "new"
+    v1 = (inbox / "patch-agent-123-1-0").read_bytes()
+    v2 = (inbox / "patch-agent-123-2-0").read_bytes()
+    assert v1 != v2
+    assert b"change one" in v1 and b"Follow-up cover letter" not in v1
+    assert b"Follow-up cover letter" in v2
 
 
 def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_path: Path) -> None:
@@ -289,6 +295,12 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     subprocess.run(("git", "-C", str(source), "init", "-q"), check=True)
     subprocess.run(("git", "-C", str(source), "config", "user.name", "Test"), check=True)
     subprocess.run(("git", "-C", str(source), "config", "user.email", "test@example.invalid"), check=True)
+    subprocess.run(("git", "-C", str(source), "config", "user.name", "Test"), check=True)
+    subprocess.run(("git", "-C", str(source), "config", "user.email", "test@example.invalid"), check=True)
+    (source / "file.txt").write_text("base\n")
+    subprocess.run(("git", "-C", str(source), "add", "file.txt"), check=True)
+    subprocess.run(("git", "-C", str(source), "commit", "-qm", "base"), check=True)
+    base = subprocess.run(("git", "-C", str(source), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
     (source / "file.txt").write_text("published\n")
     subprocess.run(("git", "-C", str(source), "add", "file.txt"), check=True)
     subprocess.run(("git", "-C", str(source), "commit", "-qm", "submission"), check=True)
@@ -298,7 +310,7 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     subprocess.run(("git", "init", "--bare", "-q", str(mirror)), check=True)
     registered = {
         "snapshot_project": str(source), "snapshot_root": str(source.parent),
-        "base_commit": "base-sha", "project_mirror": str(mirror),
+        "base_commit": base, "project_mirror": str(mirror),
     }
     class Store:
         def get_metadata(self, agent_id):
@@ -310,7 +322,7 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     )
     service.controller = SimpleNamespace(store=Store())
     result = asyncio.run(service._submit_patch_protocol({
-        "agent_id": "agent-123", "base_commit": "base-sha", "head_commit": head,
+        "agent_id": "agent-123", "base_commit": base, "head_commit": head,
         "cover_letter_message": "Please review this change.",
         # Caller-supplied paths are ignored; only registered metadata is trusted.
         "source_path": str(tmp_path / "attacker-source"), "mirror_path": str(tmp_path / "attacker-mirror"),
@@ -321,11 +333,12 @@ def test_submit_patch_fetches_registered_repo_to_mirror_and_saves_metadata(tmp_p
     assert result["ref"] == ref and result["version"] == 1
     saved = json.loads((tmp_path / "state" / "submissions" / "agent-123" / "v1.json").read_text())
     assert saved["cover_letter_message"] == "Please review this change."
+    assert (tmp_path / "list-inbox" / "new" / "patch-agent-123-1-0").is_file()
 
     service.controller.store.get_metadata = lambda _agent_id: registered
     with pytest.raises(RuntimeError, match="does not identify a commit"):
         asyncio.run(service._submit_patch_protocol({
-            "agent_id": "agent-fail", "base_commit": "base-sha", "head_commit": "f" * 40,
+            "agent_id": "agent-fail", "base_commit": base, "head_commit": "f" * 40,
             "cover_letter_message": "will fail",
         }))
     absent = subprocess.run(("git", "--git-dir", str(mirror), "show-ref", "--verify", "refs/agent-submissions/agent-fail"), capture_output=True)
@@ -494,6 +507,44 @@ def test_get_submission_exposes_durable_commit_id_as_submitted_head(tmp_path):
     assert result["submitted_head"] == head
 
 
+def test_fetch_pending_mail_is_queue_only_and_idempotent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "lifecycle-events").mkdir(parents=True)
+    (state / "submissions").mkdir()
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("fetch must not inspect metadata or generate patches")
+    monkeypatch.setattr(service, "_generate_review_patch", forbidden)
+    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=forbidden))
+    first = asyncio.run(service._fetch_pending_agent_mail({}))
+    second = asyncio.run(service._fetch_pending_agent_mail({}))
+    assert first["items"] == second["items"] == []
+    assert first["submissions"] == first["events"] == []
+
+
+def test_lifecycle_creation_enqueues_once_and_fetch_drains_pending_only(tmp_path):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "running"}))
+    service._record_lifecycle_event("start", "agent-queue", {"task": "task"})
+    queued = list((tmp_path / "list-inbox" / "new").iterdir())
+    assert len(queued) == 1
+    original = queued[0].read_bytes()
+    first = asyncio.run(service._fetch_pending_agent_mail({}))
+    assert first["items"][0]["message"].encode("utf-8", "surrogateescape") == original
+    second = asyncio.run(service._fetch_pending_agent_mail({}))
+    assert second["items"][0]["item_id"] == first["items"][0]["item_id"]
+    assert list((tmp_path / "list-inbox" / "new").iterdir())[0].read_bytes() == original
+
+
 def test_list_inbox_retention_loads_toml_setting_and_default(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text("[settings]\nlist_inbox_retention_days = 12\n")
@@ -530,242 +581,6 @@ def test_list_inbox_retention_removes_only_expired_seen_cur_files(tmp_path):
     assert pending_path.exists()
 
 
-def test_fetch_pending_agent_mail_serializes_submissions_and_events(tmp_path):
-    service, _host, _cover, _base, _head = _published_review_fixture(tmp_path)
-    events = service.config.state_dir / "lifecycle-events"
-    events.mkdir()
-    task, base = "Implement a carefully scoped feature", "a" * 40
-    from remote_agent_service import _lifecycle_message
-    event = {"event_id": "event-1", "kind": "start", "agent_id": "agent-review", "event_time": "2025-01-01T00:00:00+00:00", "state": "running", "details": {"task": task, "base_commit": base}, "start_event_id": "event-1", "parent_event_id": None}
-    event["message"] = _lifecycle_message(event)
-    (events / "event-1.json").write_text(json.dumps(event))
-    import remote_agent_service as remote_service_module
-    original_run = remote_service_module.subprocess.run
-    format_calls = []
-    def counting_run(command, *args, **kwargs):
-        if "format-patch" in command:
-            format_calls.append(command)
-        return original_run(command, *args, **kwargs)
-    remote_service_module.subprocess.run = counting_run
-    try:
-        result = asyncio.run(service._fetch_pending_agent_mail({}))
-    finally:
-        remote_service_module.subprocess.run = original_run
-    assert result["submissions"][0]["mbox"]
-    first_mbox = result["submissions"][0]["mbox"]
-    import tempfile
-    with tempfile.NamedTemporaryFile() as mbox_file:
-        mbox_file.write(first_mbox.encode("utf-8", "surrogateescape"))
-        mbox_file.flush()
-        cover_message = next(iter(__import__("mailbox").mbox(mbox_file.name)))
-    event_mid = "<event-1@tgit-agent.local>"
-    assert cover_message["In-Reply-To"] == event_mid
-    assert cover_message["References"] == event_mid
-    assert cover_message["Message-ID"] != event_mid
-    # Mboxes are immutable per-version materializations.
-    assert result["events"][0]["message"]
-    assert "Message-ID" in result["events"][0]["message"]
-    from pathlib import Path
-    inbox = Path(str(service.config.state_dir).rsplit("/", 1)[0]) / "list-inbox"
-    stable_event = inbox / "new" / "event-event-1"
-    assert stable_event.read_bytes().decode("utf-8", "surrogateescape") == result["events"][0]["message"]
-    stable_files_before = {path.name: path.read_bytes() for path in (inbox / "new").iterdir()}
-    assert "event-event-1" in {item["item_id"] for item in result["items"]}
-    assert result["submissions"][0]["mbox"]
-    email = __import__("email")
-    event_message = email.message_from_string(result["events"][0]["message"], policy=email.policy.default)
-    assert "Event: start\nEvent ID: event-1\n" in event_message.get_content()
-    assert f"Base commit: {base}" in event_message.get_content()
-    assert f"Task:\n{task}" in event_message.get_content()
-    # Re-fetch must not invoke Maildir mutation or lookup APIs: insertion is
-    # by stable filename and the pending lifecycle message remains available.
-    import mailbox
-    original_add = mailbox.Maildir.add
-    original_remove = mailbox.Maildir.remove
-    def unexpected_mutation(*args, **kwargs):
-        raise AssertionError("repeat fetch mutated Maildir through Maildir API")
-    mailbox.Maildir.add = unexpected_mutation
-    mailbox.Maildir.remove = unexpected_mutation
-    try:
-        repeated = asyncio.run(service._fetch_pending_agent_mail({}))
-    finally:
-        mailbox.Maildir.add = original_add
-        mailbox.Maildir.remove = original_remove
-    assert {path.name: path.read_bytes() for path in (inbox / "new").iterdir()} == stable_files_before
-    assert "event-event-1" in {item["item_id"] for item in repeated["items"]}
-    assert repeated["submissions"][0]["mbox"] == result["submissions"][0]["mbox"]
-    assert len(format_calls) == 1
-    assert repeated["events"][0]["message"] == result["events"][0]["message"]
-    # Immutable submission refs must yield byte-identical artifacts over time;
-    # changing the cover makes a genuinely new submission artifact.
-    metadata_path = service.config.state_dir / "submissions" / "agent-review" / "v1.json"
-    metadata = json.loads(metadata_path.read_text())
-    original_bytes = first_mbox.encode("utf-8", "surrogateescape")
-    metadata["cover_letter_message"] += " Updated."
-    metadata_path.write_text(json.dumps(metadata))
-    changed = asyncio.run(service._fetch_pending_agent_mail({}))
-    assert changed["submissions"][0]["mbox"].encode("utf-8", "surrogateescape") == original_bytes
-    # A new published submission has its own source version, not a local
-    # revision of the first immutable submission.
-    new_metadata = dict(metadata, submission_id="agent-review-v2", ref="refs/agent-submissions/agent-review/v2")
-    submission_dir = metadata_path.parent
-    (submission_dir / "v2.json").write_text(json.dumps(new_metadata))
-    v2 = asyncio.run(service._fetch_pending_agent_mail({}))
-    assert {item["version"] for item in v2["submissions"]} == {1, 2}
-    assert next(item for item in v2["submissions"] if item["version"] == 2).get("error")
-
-
-def test_halted_awaiting_command_reconciles_once_with_question_context(tmp_path):
-    from email import message_from_string, policy
-    from types import SimpleNamespace
-    from remote_agent_service import RemoteAgentService
-
-    state = tmp_path / "state"
-    agent_dir = state / "mua-agent"
-    agent_dir.mkdir(parents=True)
-    (state / "submissions").mkdir()
-    metadata = {"agent_id": "mua-agent", "state": "halted", "stop_reason": "awaiting_command", "operator_question": "Should I proceed with the migration?", "updated_at": 123.5}
-    (agent_dir / "metadata.json").write_text(json.dumps(metadata))
-    store = SimpleNamespace(state_root=state, get_metadata=lambda agent_id: json.loads((state / agent_id / "metadata.json").read_text()))
-    service = RemoteAgentService.__new__(RemoteAgentService)
-    service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(store=store)
-
-    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    assert len(first) == len(second) == 1
-    assert first[0]["event_id"] == second[0]["event_id"]
-    message = message_from_string(first[0]["message"], policy=policy.default)
-    body = message.get_content()
-    assert "State: halted" in body
-    assert "Reason: Awaiting your command" in body
-    assert "Should I proceed with the migration?" in body
-    assert "Preceding message / question:" in body
-    assert "\\n" not in body
-
-
-def test_awaiting_operator_state_reconciles_halt_event_with_question(tmp_path):
-    from email import message_from_string, policy
-    from types import SimpleNamespace
-
-    state = tmp_path / "state"
-    agent_dir = state / "a43ab792370bb9e731ea2a12c006d759"
-    agent_dir.mkdir(parents=True)
-    (state / "submissions").mkdir()
-    question = "Which deployment option should I use?"
-    metadata = {"agent_id": agent_dir.name, "state": "awaiting_operator", "stop_reason": "awaiting_operator", "operator_question": question, "updated_at": 123.5}
-    (agent_dir / "metadata.json").write_text(json.dumps(metadata))
-    store = SimpleNamespace(state_root=state, get_metadata=lambda agent_id: json.loads((state / agent_id / "metadata.json").read_text()))
-    service = RemoteAgentService.__new__(RemoteAgentService)
-    service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(store=store)
-
-    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    assert len(first) == len(second) == 1
-    assert first[0]["event_id"] == second[0]["event_id"]
-    assert first[0]["kind"] == "halt"
-    message = message_from_string(first[0]["message"], policy=policy.default)
-    body = message.get_content()
-    assert "State: awaiting_operator" in body
-    assert "Reason: Awaiting your response" in body
-    assert question in body
-
-
-def test_service_restart_halt_message_is_clear_and_threaded(tmp_path):
-    from email import message_from_string, policy
-    from types import SimpleNamespace
-    from remote_agent_service import RemoteAgentService
-
-    state = tmp_path / "state"
-    (state / "submissions").mkdir(parents=True)
-    service = RemoteAgentService.__new__(RemoteAgentService)
-    service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "halted"}))
-    service._record_lifecycle_event("start", "restart-agent", {"task": "Earlier task context"})
-    service._record_lifecycle_event("halt", "restart-agent", {"stop_reason": "service_restart", "question": "Continue the migration from step 3"})
-    events = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    halt = next(event for event in events if event["kind"] == "halt")
-    message = message_from_string(halt["message"], policy=policy.default)
-    body = message.get_content()
-    start = next(event for event in events if event["kind"] == "start")
-    start_message = message_from_string(start["message"], policy=policy.default)
-    assert message["In-Reply-To"] == start_message["Message-ID"]
-    assert "Service restarted" in body
-    assert "not awaiting a command" in body
-    assert "Continue the migration from step 3" in body
-    assert "\\n" not in body
-
-
-
-def test_lifecycle_messages_thread_each_occurrence_and_repeat_fetch_is_stable(tmp_path):
-    from email import message_from_string, policy
-    from types import SimpleNamespace
-    from remote_agent_service import RemoteAgentService
-
-    state = tmp_path / "state"
-    (state / "submissions").mkdir(parents=True)
-    service = RemoteAgentService.__new__(RemoteAgentService)
-    service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "running"}))
-
-    service._record_lifecycle_event("start", "agent-thread", {"task": "first"})
-    service._record_lifecycle_event("stop", "agent-thread", {})
-    service._record_lifecycle_event("continuation", "agent-thread", {})
-    service._record_lifecycle_event("stop", "agent-thread", {})
-    # A new start starts a new occurrence; its stop must not join the first.
-    service._record_lifecycle_event("start", "agent-thread", {"task": "second"})
-    service._record_lifecycle_event("stop", "agent-thread", {})
-
-    first = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    second = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    assert len(first) == 6
-    assert [event["message"] for event in first] == [event["message"] for event in second]
-    messages = {event["event_id"]: message_from_string(event["message"], policy=policy.default) for event in first}
-    event_records = {event["event_id"]: event for event in first}
-    starts = [event for event in first if event["kind"] == "start"]
-    stops = [event for event in first if event["kind"] == "stop"]
-    continuation = next(event for event in first if event["kind"] == "continuation")
-    assert len({messages[event["event_id"]]["Message-ID"] for event in first}) == 6
-    starts_by_id = {event["event_id"]: event for event in starts}
-    for stop in stops:
-        linked_start = starts_by_id[stop["parent_event_id"]]
-        assert messages[stop["event_id"]]["In-Reply-To"] == messages[linked_start["event_id"]]["Message-ID"]
-    assert continuation["parent_event_id"] == starts[0]["event_id"]
-    assert messages[continuation["event_id"]]["In-Reply-To"] == messages[starts[0]["event_id"]]["Message-ID"]
-    assert messages[continuation["event_id"]]["References"].split() == [
-        messages[starts[0]["event_id"]]["Message-ID"],
-    ]
-    assert event_records[stops[-1]["event_id"]]["parent_event_id"] == starts[-1]["event_id"]
-
-
-def test_continuation_mail_includes_submitted_text_only_and_marks_nontext(tmp_path):
-    from email import message_from_string, policy
-    from types import SimpleNamespace
-    from remote_agent_service import RemoteAgentService
-
-    state = tmp_path / "state"
-    (state / "submissions").mkdir(parents=True)
-    service = RemoteAgentService.__new__(RemoteAgentService)
-    service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(
-        store=SimpleNamespace(get_metadata=lambda _agent: {"state": "running"}),
-        continue_agent=lambda _agent, _messages: asyncio.sleep(0, result={"status": "continued"}),
-    )
-    asyncio.run(service._continue({"agent_id": "agent-cont", "messages": [
-        {"role": "user", "content": "First continuation request"},
-        {"role": "user", "content": "Second continuation request"},
-        {"role": "user", "content": {"secret": "not rendered"}},
-    ]}))
-    events = asyncio.run(service._fetch_pending_agent_mail({}))["events"]
-    event = next(item for item in events if item["kind"] == "continuation")
-    body = message_from_string(event["message"], policy=policy.default).get_content()
-    assert "First continuation request" in body
-    assert "Second continuation request" in body
-    assert "[non-text content]" in body
-    assert "not rendered" not in body
-
-
 def test_waiting_question_reconciliation_is_idempotent_and_rearms_after_clear(tmp_path):
     from types import SimpleNamespace
     from remote_agent_service import RemoteAgentService
@@ -795,6 +610,9 @@ def test_waiting_question_reconciliation_is_idempotent_and_rearms_after_clear(tm
     events = [json.loads(path.read_text()) for path in (state / "lifecycle-events").glob("*.json")]
     assert len(events) == 2
     assert events[0]["event_id"] != events[1]["event_id"]
+    queued = sorted((state.parent / "list-inbox" / "new").iterdir())
+    assert len(queued) == 2
+    assert queued[0].read_bytes() != queued[1].read_bytes()
 
 
 def test_project_and_module_mirrors_are_nested_under_project_root(tmp_path):
