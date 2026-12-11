@@ -668,7 +668,7 @@ async def _run() -> None:
 
 async def _mail_pump_loop() -> None:
     """Poll remote mail every configured interval while the MCP server is running."""
-    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "300")))
+    interval = max(5, int(os.environ.get("TGIT_AGENT_MAIL_PUMP_INTERVAL", "30")))
     while True:
         try:
             await _pump_remote_agent_mail()
