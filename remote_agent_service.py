@@ -66,7 +66,8 @@ def _lifecycle_message(event: dict[str, Any]) -> str:
             body += f"Continuation messages:\n{details.get('messages', '(not provided)')}\n"
         else:
             body += f"Details: {json.dumps(details, ensure_ascii=False, default=str)[:8000]}\n"
-    message.set_content(body)
+    # Lifecycle notification bodies contain Markdown-formatted content.
+    message.set_content(body, subtype="markdown", charset="utf-8")
     return message.as_string()
 
 

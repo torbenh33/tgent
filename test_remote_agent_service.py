@@ -538,8 +538,16 @@ def test_lifecycle_creation_enqueues_once_and_fetch_drains_pending_only(tmp_path
     queued = list((tmp_path / "list-inbox" / "new").iterdir())
     assert len(queued) == 1
     original = queued[0].read_bytes()
+    from email import message_from_bytes, policy
+    queued_message = message_from_bytes(original, policy=policy.default)
+    assert queued_message.get_content_type() == "text/markdown"
+    assert queued_message.get_content_charset() == "utf-8"
     first = asyncio.run(service._fetch_pending_agent_mail({}))
-    assert first["items"][0]["message"].encode("utf-8", "surrogateescape") == original
+    fetched_bytes = first["items"][0]["message"].encode("utf-8", "surrogateescape")
+    assert fetched_bytes == original
+    fetched_message = message_from_bytes(fetched_bytes, policy=policy.default)
+    assert fetched_message.get_content_type() == "text/markdown"
+    assert fetched_message.get_content_charset() == "utf-8"
     second = asyncio.run(service._fetch_pending_agent_mail({}))
     assert second["items"][0]["item_id"] == first["items"][0]["item_id"]
     assert list((tmp_path / "list-inbox" / "new").iterdir())[0].read_bytes() == original
