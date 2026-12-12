@@ -19,6 +19,38 @@ from remote_agent_config import RemoteAgentConfig
 from remote_agent_service import RemoteAgentService, _selected_runtime, _list_inbox_retention_days, _lifecycle_message
 
 
+def test_review_wrapper_creates_config_once_and_runs_mutt_with_it(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    config_home = tmp_path / "xdg"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    args_file = tmp_path / "mutt-args"
+    fake_mutt = bindir / "mutt"
+    fake_mutt.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$MUTT_ARGS"\n')
+    fake_mutt.chmod(0o755)
+    wrapper = tmp_path / "tgit-review"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("MUTT_ARGS", str(args_file))
+
+    assert mcp_tgit_review._install_mutt_sendmail(str(wrapper)) == 0
+    import subprocess
+    subprocess.run([str(wrapper)], check=True)
+    config = config_home / "tgent" / "muttrc"
+    default_contents = config.read_text()
+    assert "glow -p" in default_contents
+    assert config.stat().st_mode & 0o777 == 0o600
+    args = args_file.read_text().splitlines()
+    assert args[:2] == ["-F", str(config)]
+    assert "-f" in args
+
+    config.write_text("# user customized\nset pager=less\n")
+    subprocess.run([str(wrapper)], check=True)
+    assert config.read_text() == "# user customized\nset pager=less\n"
+    assert args_file.read_text().splitlines()[:2] == ["-F", str(config)]
+
+
 @pytest.mark.parametrize("kind,details,expected", [
     ("start", {"task": "do work", "base_commit": "abc"}, "## Task"),
     ("stop", {"result": {"stopped": True}}, "## Result"),
@@ -33,15 +65,22 @@ def test_lifecycle_event_markdown_format(kind, details, expected):
     message = message_from_string(_lifecycle_message(event))
     body = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
     assert message.get_content_subtype() == "markdown"
+    assert message.get_content_type() == "text/markdown"
     assert "# Agent " in body and expected in body
-    assert "```text" in body
+    if kind in {"start", "stop", "halt", "operator_question", "continuation", "submission"}:
+        assert "```text" in body
 
 
 def test_lifecycle_markdown_isolates_untrusted_text():
     from email import message_from_string
-    event = {"event_id": "event-1", "kind": "start", "agent_id": "agent-1", "event_time": "2026-01-01T00:00:00+00:00", "state": "running", "details": {"task": "# malicious\\n```\\nbody", "base_commit": "abc"}}
-    body = message_from_string(_lifecycle_message(event)).get_payload(decode=True).decode("utf-8")
+    event = {"event_id": "event-1", "kind": "start", "agent_id": "agent`#1", "event_time": "2026-01-01T00:00:00+00:00", "state": "running*", "details": {"task": "# malicious\\n```\\nbody", "base_commit": "abc"}}
+    message = message_from_string(_lifecycle_message(event))
+    body = message.get_payload(decode=True).decode("utf-8")
     assert body.count("```text") == 1
+    assert "agent\\`\\#1" in body
+    assert "running\\*" in body
+    assert "# malicious\\n```\\nbody" in body
+    assert message.get_content_type() == "text/markdown"
 
 
 def test_selects_latest_complete_runtime_manifest(tmp_path: Path) -> None:

@@ -20,7 +20,8 @@ async def test_halt_state_notifies_once_after_persisted_while_worker_alive(tmp_p
     store.create(agent_id, {"agent_id": agent_id, "state": "running"}, [])
     controller = AgentController.__new__(AgentController)
     controller.store = store
-    controller._runtimes = {agent_id: SimpleNamespace(halt_notified=False)}
+    runtime = SimpleNamespace(halt_notified=False)
+    controller._runtimes = {agent_id: runtime}
     observed = []
     def callback(callback_id, metadata):
         observed.append((callback_id, metadata["state"], store.get_metadata(callback_id)["state"]))
@@ -29,6 +30,7 @@ async def test_halt_state_notifies_once_after_persisted_while_worker_alive(tmp_p
     await controller._update_state(agent_id, {"state": "halted"})
     await controller._update_state(agent_id, {"state": "halted"})
     assert observed == [(agent_id, "halted", "halted")]
+    assert runtime.halt_notified is True
 
 
 @pytest.mark.anyio

@@ -398,7 +398,7 @@ fi
 exec mutt -F "$muttrc" -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -e {mailcap_setting} -e 'set folder=\\"$maildir\\"' -e 'set spoolfile=\\"$maildir\\"' -e 'set mbox=\\"$maildir\\"' -e 'set pager=\\"glow -p\\"' -f "$maildir" "$@"
 '''
 
-    mailcap_entry = "text/markdown; glow -p %s; copiousoutput\ntext/plain; glow -p %s; copiousoutput\ntext/x-diff; delta --paging=always %s; copiousoutput\napplication/x-patch; delta --paging=always %s; copiousoutput\n"
+    mailcap_entry = "text/markdown; glow -p %s; copiousoutput\ntext/plain; glow -p %s; copiousoutput\ntext/x-diff; colordiff -u %s; copiousoutput\napplication/x-patch; colordiff -u %s; copiousoutput\n"
     try:
         existing = mailcap.read_text(encoding="utf-8") if mailcap.exists() else ""
         present_types = {line.split(";", 1)[0].strip() for line in existing.splitlines() if ";" in line}
