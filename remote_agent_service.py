@@ -27,6 +27,20 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 
+def _markdown_text(value: object) -> str:
+    """Escape untrusted values in Markdown inline positions."""
+    text = str(value).replace("\\", "\\\\").replace("`", "\\`")
+    return re.sub(r"([*_{}\[\]()#+.!|>~-])", r"\\\1", text)
+
+
+def _markdown_block(value: object) -> str:
+    """Isolate untrusted multi-line content from Markdown structure."""
+    text = str(value)
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
+
+
 def _lifecycle_message(event: dict[str, Any]) -> str:
     message = email.message.EmailMessage()
     message["Message-ID"] = f"<{event['event_id']}@tgit-agent.local>"
@@ -49,23 +63,27 @@ def _lifecycle_message(event: dict[str, Any]) -> str:
     message["Date"] = email.utils.formatdate(timestamp, localtime=True)
     message["Subject"] = f"[tgit-agent] {event['kind']}: {event['agent_id']}"
     details = event.get("details", {})
-    if event.get("kind") == "halt":
+    kind = str(event.get("kind", "event"))
+    agent = _markdown_text(event.get("agent_id", "unknown"))
+    body = f"# Agent {kind.replace('_', ' ').title()}\n\n"
+    body += f"- **Agent:** `{agent}`\n- **State:** {_markdown_text(event.get('state', 'unknown'))}\n- **Event ID:** `{_markdown_text(event.get('event_id', 'unknown'))}`\n- **Time:** {_markdown_text(event.get('event_time', 'unknown'))}\n"
+    if kind == "halt":
         reason = details.get("stop_reason")
         reason_text = {"awaiting_command": "Awaiting your command", "awaiting_operator": "Awaiting your response", "service_restart": "Service restarted; agent was halted (not awaiting a command)", "service_restarted": "Service restarted; agent was halted (not awaiting a command)"}.get(reason, reason or "Worker exited")
-        body = f"Event: halt\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\nReason: {reason_text}\n"
+        body += f"- **Reason:** {_markdown_text(reason_text)}\n\n"
         if details.get("question"):
-            body += f"Preceding message / question:\n{details['question']}\n"
-        body += f"Use continue_agent for agent {event['agent_id']} if further work is appropriate.\n"
-    elif event.get("kind") == "operator_question":
-        body = f"Agent {event['agent_id']} awaits your response.\n\nQuestion:\n{details.get('question', '')}\n\nReply using continue_agent for agent {event['agent_id']}; your message resumes the agent.\n"
+            body += f"## Preceding message / question\n\n{_markdown_block(details['question'])}\n\n"
+        body += f"Use `continue_agent` for agent `{agent}` if further work is appropriate.\n"
+    elif kind == "operator_question":
+        body += f"\nAgent `{agent}` awaits your response.\n\n## Question\n\n{_markdown_block(details.get('question', ''))}\n\nReply using `continue_agent` for agent `{agent}`; your message resumes the agent.\n"
+    elif kind == "start":
+        body += f"- **Base commit:** `{_markdown_text(details.get('base_commit', 'unknown'))}`\n\n## Task\n\n{_markdown_block(details.get('task', '(not provided)'))}\n"
+    elif kind == "continuation":
+        body += f"\n## Continuation messages\n\n{_markdown_block(details.get('messages', '(not provided)'))}\n"
+    elif kind == "stop":
+        body += f"\n## Result\n\n{_markdown_block(json.dumps(details.get('result'), ensure_ascii=False, default=str)[:8000])}\n"
     else:
-        body = f"Event: {event['kind']}\nEvent ID: {event['event_id']}\nTime: {event['event_time']}\nAgent: {event['agent_id']}\nState: {event.get('state')}\n"
-        if event.get("kind") == "start":
-            body += f"Base commit: {details.get('base_commit', 'unknown')}\nTask:\n{details.get('task', '(not provided)')}\n"
-        elif event.get("kind") == "continuation":
-            body += f"Continuation messages:\n{details.get('messages', '(not provided)')}\n"
-        else:
-            body += f"Details: {json.dumps(details, ensure_ascii=False, default=str)[:8000]}\n"
+        body += f"\n## Details\n\n{_markdown_block(json.dumps(details, ensure_ascii=False, default=str)[:8000])}\n"
     # Lifecycle notification bodies contain Markdown-formatted content.
     message.set_content(body, subtype="markdown", charset="utf-8")
     return message.as_string()

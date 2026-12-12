@@ -16,7 +16,32 @@ from pathlib import Path, PurePosixPath
 
 from agent_sandbox import RuntimeManifest, SandboxRuntimeLayout, write_runtime_manifest
 from remote_agent_config import RemoteAgentConfig
-from remote_agent_service import RemoteAgentService, _selected_runtime, _list_inbox_retention_days
+from remote_agent_service import RemoteAgentService, _selected_runtime, _list_inbox_retention_days, _lifecycle_message
+
+
+@pytest.mark.parametrize("kind,details,expected", [
+    ("start", {"task": "do work", "base_commit": "abc"}, "## Task"),
+    ("stop", {"result": {"stopped": True}}, "## Result"),
+    ("halt", {"stop_reason": "awaiting_command", "question": "question"}, "## Preceding message / question"),
+    ("operator_question", {"question": "answer me"}, "## Question"),
+    ("continuation", {"messages": "continue"}, "## Continuation messages"),
+    ("submission", {"patch": "summary"}, "## Details"),
+])
+def test_lifecycle_event_markdown_format(kind, details, expected):
+    from email import message_from_string
+    event = {"event_id": "event-1", "kind": kind, "agent_id": "agent-1", "event_time": "2026-01-01T00:00:00+00:00", "state": "halted", "details": details}
+    message = message_from_string(_lifecycle_message(event))
+    body = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
+    assert message.get_content_subtype() == "markdown"
+    assert "# Agent " in body and expected in body
+    assert "```text" in body
+
+
+def test_lifecycle_markdown_isolates_untrusted_text():
+    from email import message_from_string
+    event = {"event_id": "event-1", "kind": "start", "agent_id": "agent-1", "event_time": "2026-01-01T00:00:00+00:00", "state": "running", "details": {"task": "# malicious\\n```\\nbody", "base_commit": "abc"}}
+    body = message_from_string(_lifecycle_message(event)).get_payload(decode=True).decode("utf-8")
+    assert body.count("```text") == 1
 
 
 def test_selects_latest_complete_runtime_manifest(tmp_path: Path) -> None:
@@ -448,7 +473,9 @@ def test_halted_patch_notification_has_real_newlines(tmp_path, monkeypatch):
     message = next(iter(mailbox.Maildir(spool)))
     body = message.get_payload(decode=True).decode(message.get_content_charset() or "utf-8")
     assert "\\n" not in body
-    assert "Agent: Worker (agent-1)\nState: halted\n" in body
+    assert "**Agent:** Worker (`agent-1`)\n- **State:** halted\n" in body
+    assert "# Patch ready for review" in body
+    assert message.get_content_subtype() == "markdown"
     assert body.count("\n") > 5
 
 

@@ -503,14 +503,17 @@ def _notify_halted_patch(agent: dict[str, Any], result: dict[str, Any], review_m
     message["Date"] = email.utils.formatdate(localtime=True)
     message["Message-ID"] = f"<tgit-halted-patch-{agent_id}-{result.get('submitted_head') or result.get('series_id', 'unknown')}@localhost>"
     message["Subject"] = f"[tgit-agent] Patch ready for halted agent {agent_id}"
+    safe = lambda value: str(value).replace("\\", "\\\\").replace("`", "\\`").replace("\n", " ").replace("\r", " ")
     message.set_content(
-        f"A new remote patch was imported for an inactive agent.\n\n"
-        f"Agent: {name} ({agent_id})\nState: {state}\n"
-        f"Review series: {series}\nSubmitted head: {head}\nBase: {base}\n\n"
+        f"# Patch ready for review\n\n"
+        f"- **Agent:** {safe(name)} (`{safe(agent_id)}`)\n- **State:** {safe(state)}\n"
+        f"- **Review series:** `{safe(series)}`\n- **Submitted head:** `{safe(head)}`\n- **Base:** `{safe(base)}`\n\n"
         "Review the imported series before applying it. Submitted-patch agents "
-        "cannot be continued directly. After review, use start_agent for further "
-        "work; continue_agent is available only for eligible halted/stopped agents "
-        "without a submitted patch.\n"
+        "cannot be continued directly. After review, use `start_agent` for further "
+        "work; `continue_agent` is available only for eligible halted/stopped agents "
+        "without a submitted patch.\n",
+        subtype="markdown",
+        charset="utf-8",
     )
     review_module._deliver_messages_to_maildirs([message], paths)
 
