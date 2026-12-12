@@ -112,7 +112,7 @@ Use the operator CLI to reduce old agent records: `tgit-agent-cleanup --older-th
 
 ## Local Mutt review mail
 
-The wrapper installed with `python mcp_tgit_review.py --install-mutt-sendmail PATH` opens the local review Maildir and captures outgoing review mail locally; it does not send mail through SMTP. It also runs Mutt with `copy=no` and `record=""` so outgoing review messages are not saved to the account's sent-mail folder, which may be synced to a mail provider. Re-run the installer to update an existing wrapper after changing these settings.
+The wrapper installed with `python mcp_tgit_review.py --install-mutt-sendmail PATH` opens the local review Maildir and captures outgoing review mail locally; it does not send mail through SMTP. It also runs Mutt with `copy=no` and `record=""` so outgoing review messages are not saved to the account's sent-mail folder, which may be synced to a mail provider. The launcher explicitly reads `~/.config/tgent/muttrc` (or `$XDG_CONFIG_HOME/tgent/muttrc` when `XDG_CONFIG_HOME` is set) with Mutt's `-F` option. On first use it creates a private default config enabling the `glow -p` pager; edit this file to customize review presentation. The launcher never overwrites an existing config.
 
 ## Agent personalities
 

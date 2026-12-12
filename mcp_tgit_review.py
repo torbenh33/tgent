@@ -349,21 +349,55 @@ def _install_mutt_sendmail(path: str) -> int:
     # into a provider-synced folder.
     copy_setting = shlex.quote("set copy=no")
     record_setting = shlex.quote('set record=""')
-    contents = (
-        "#!/bin/sh\n"
-        "# Mutt calls this with sendmail flags; no flags launches the review Maildir.\n"
-        "if [ \"$#\" -gt 0 ]; then\n"
-        "    case \"$1\" in\n"
-        f"        -*) exec {python} {script} --capture-mail \"$@\" ;;\n"
-        "    esac\n"
-        "    maildir=$1\n"
-        "    shift\n"
-        "else\n"
-        "    maildir=${TGIT_REVIEW_MAILDIR:-}\n"
-        f"    [ -n \"$maildir\" ] || maildir={default_maildir}\n"
-        "fi\n"
-        f"exec mutt -F /dev/null -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -e {mailcap_setting} -e 'set folder=\\\"$maildir\\\"' -e 'set spoolfile=\\\"$maildir\\\"' -e 'set mbox=\\\"$maildir\\\"' -e 'set pager=\\\"glow -p\\\"' -f \"$maildir\" \"$@\"\n"
-    )
+    contents = f'''#!/bin/sh
+# Mutt calls this with sendmail flags; no flags launches the review Maildir.
+if [ "$#" -gt 0 ]; then
+    case "$1" in
+        -*) exec {python} {script} --capture-mail "$@" ;;
+    esac
+    maildir=$1
+    shift
+else
+    maildir=${{TGIT_REVIEW_MAILDIR:-}}
+    [ -n "$maildir" ] || maildir={default_maildir}
+fi
+config_home=${{XDG_CONFIG_HOME:-$HOME/.config}}
+muttrc=$config_home/tgent/muttrc
+if [ -d "$muttrc" ]; then
+    echo "Mutt config path is a directory: $muttrc" >&2
+    exit 1
+fi
+if [ ! -e "$muttrc" ]; then
+    config_dir=$config_home/tgent
+    if ! mkdir -p "$config_dir"; then
+        echo "Could not create Mutt config directory: $config_dir" >&2
+        exit 1
+    fi
+    tmp=$(mktemp "$config_dir/.muttrc.XXXXXX") || {{ echo "Could not create temporary Mutt config in $config_dir" >&2; exit 1; }}
+    trap 'rm -f "$tmp"' EXIT HUP INT TERM
+    if ! (umask 077; cat > "$tmp" <<'TGIT_MUTTRC'
+# Local review message presentation. Customize this file freely.
+set pager="glow -p"
+set mailcap_path="~/.mailcap"
+TGIT_MUTTRC
+    ); then
+        echo "Could not write Mutt config: $tmp" >&2
+        exit 1
+    fi
+    if ! ln "$tmp" "$muttrc" 2>/dev/null; then
+        if [ -e "$muttrc" ] || [ -L "$muttrc" ]; then
+            : # Another invocation created it; never overwrite it.
+        else
+            echo "Could not install Mutt config: $muttrc" >&2
+            exit 1
+        fi
+    fi
+    rm -f "$tmp"
+    trap - EXIT HUP INT TERM
+fi
+exec mutt -F "$muttrc" -e {sendmail_setting} -e {smtp_setting} -e {copy_setting} -e {record_setting} -e {mailcap_setting} -e 'set folder=\\"$maildir\\"' -e 'set spoolfile=\\"$maildir\\"' -e 'set mbox=\\"$maildir\\"' -e 'set pager=\\"glow -p\\"' -f "$maildir" "$@"
+'''
+
     mailcap_entry = "text/markdown; glow -p %s; copiousoutput\ntext/plain; glow -p %s; copiousoutput\ntext/x-diff; delta --paging=always %s; copiousoutput\napplication/x-patch; delta --paging=always %s; copiousoutput\n"
     try:
         existing = mailcap.read_text(encoding="utf-8") if mailcap.exists() else ""
