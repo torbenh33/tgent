@@ -141,6 +141,7 @@ class _AgentRuntime:
     stop_requested: bool = False
     runtime_timer: asyncio.Task[None] | None = None
     runtime_started_at: float | None = None
+    halt_notified: bool = False
 
 
 class AgentController:
@@ -844,7 +845,16 @@ class AgentController:
         metadata = self.store.get_metadata(agent_id)
         if metadata.get("state") in {"stopped", "failed", "reaped"}:
             raise AgentControllerError(f"Cannot change terminal agent state {metadata.get('state')}")
+        was_halted = metadata.get("state") == "halted"
         updated = self.store.update_metadata(agent_id, {"state": new_state, "stop_reason": params.get("stop_reason")})
+        if new_state == "halted" and not was_halted:
+            runtime = self._runtimes.get(agent_id)
+            callback = self.lifecycle_callback
+            if runtime is not None and not runtime.halt_notified and callable(callback):
+                runtime.halt_notified = True
+                result = callback(agent_id, updated)
+                if inspect.isawaitable(result):
+                    await result
         return {"state": updated["state"]}
 
     async def _submit_patch(self, agent_id: str, params: dict[str, Any]) -> Any:
@@ -919,7 +929,7 @@ class AgentController:
         self._charge_runtime(agent_id, runtime)
         if runtime.runtime_timer is not None:
             runtime.runtime_timer.cancel()
-        if metadata.get("state") not in {"stopped", "failed", "reaped"}:
+        if metadata.get("state") not in {"stopped", "failed", "reaped", "halted"}:
             final_state = "stopped" if runtime.stop_requested else ("failed" if process.returncode else "halted")
             metadata = self.store.update_metadata(
                 agent_id,

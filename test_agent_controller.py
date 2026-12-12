@@ -12,6 +12,26 @@ from agent_store import AgentStore
 
 
 @pytest.mark.anyio
+async def test_halt_state_notifies_once_after_persisted_while_worker_alive(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    agent_id = "halt-agent"
+    store = AgentStore(tmp_path / "state")
+    store.create(agent_id, {"agent_id": agent_id, "state": "running"}, [])
+    controller = AgentController.__new__(AgentController)
+    controller.store = store
+    controller._runtimes = {agent_id: SimpleNamespace(halt_notified=False)}
+    observed = []
+    def callback(callback_id, metadata):
+        observed.append((callback_id, metadata["state"], store.get_metadata(callback_id)["state"]))
+    controller.lifecycle_callback = callback
+
+    await controller._update_state(agent_id, {"state": "halted"})
+    await controller._update_state(agent_id, {"state": "halted"})
+    assert observed == [(agent_id, "halted", "halted")]
+
+
+@pytest.mark.anyio
 async def test_submit_patch_rejects_base_as_head_before_git_or_callback() -> None:
     from types import SimpleNamespace
 
