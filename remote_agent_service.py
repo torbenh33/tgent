@@ -73,6 +73,10 @@ def _lifecycle_message(event: dict[str, Any]) -> str:
         body += f"- **Reason:** {_markdown_text(reason_text)}\n\n"
         if details.get("question"):
             body += f"## Preceding message / question\n\n{_markdown_block(details['question'])}\n\n"
+        if details.get("final_response"):
+            body += f"## Final assistant response\n\n{_markdown_block(details['final_response'])}\n\n"
+        elif details.get("history_summary"):
+            body += f"## History summary\n\n{_markdown_block(details['history_summary'])}\n\n"
         body += f"Use `continue_agent` for agent `{agent}` if further work is appropriate.\n"
     elif kind == "operator_question":
         body += f"\nAgent `{agent}` awaits your response.\n\n## Question\n\n{_markdown_block(details.get('question', ''))}\n\nReply using `continue_agent` for agent `{agent}`; your message resumes the agent.\n"
@@ -531,7 +535,19 @@ class RemoteAgentService:
         reason = metadata.get("stop_reason")
         if not reason and metadata.get("state") == "halted":
             reason = "no_tool_calls"
-        self._record_lifecycle_event("halt", agent_id, {"stop_reason": reason, "exit_code": metadata.get("exit_code")})
+        details = {"stop_reason": reason, "exit_code": metadata.get("exit_code")}
+        if reason == "no_tool_calls":
+            final_response = self._preceding_agent_message(agent_id)
+            if final_response:
+                details["final_response"] = final_response
+            try:
+                summary = self.controller.store.get_cached_summary(agent_id)
+            except (AttributeError, KeyError, OSError, ValueError):
+                summary = None
+            # Prefer the immediate response; a history summary would be redundant.
+            if summary and not final_response:
+                details["history_summary"] = _bounded_event_text(summary, 2000)
+        self._record_lifecycle_event("halt", agent_id, details)
 
     async def _status(self, request):
         return await self.controller.get_status(request["agent_id"])
@@ -545,7 +561,9 @@ class RemoteAgentService:
         if not history:
             return None
         last = history[-1]
-        content = last.get("content") if isinstance(last, dict) else None
+        if not isinstance(last, dict) or last.get("role") != "assistant":
+            return None
+        content = last.get("content")
         if isinstance(content, list):
             content = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
         return _bounded_event_text(content, 4000) if isinstance(content, str) and content.strip() else None

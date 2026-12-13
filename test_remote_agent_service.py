@@ -600,13 +600,22 @@ def test_natural_worker_completion_records_and_queues_halt_but_operator_stop_is_
     (state / "submissions").mkdir(parents=True)
     service = RemoteAgentService.__new__(RemoteAgentService)
     service.config = SimpleNamespace(state_dir=state)
-    service.controller = SimpleNamespace(store=SimpleNamespace(get_metadata=lambda _agent: {"state": "halted", "stop_reason": "no_tool_calls"}))
+    store = SimpleNamespace(
+        get_metadata=lambda _agent: {"state": "halted", "stop_reason": "no_tool_calls"},
+        get_history=lambda _agent: [{"role": "assistant", "content": "Finished the requested work."}],
+        get_cached_summary=lambda _agent: "Task completed; no outstanding issues.",
+    )
+    service.controller = SimpleNamespace(store=store)
 
     service._record_agent_exit("agent-natural", {"state": "halted", "stop_reason": "no_tool_calls", "exit_code": 0})
     events = [json.loads(path.read_text()) for path in (state / "lifecycle-events").glob("*.json")]
     assert len(events) == 1
     assert events[0]["kind"] == "halt"
     assert events[0]["details"]["stop_reason"] == "no_tool_calls"
+    assert events[0]["details"]["final_response"] == "Finished the requested work."
+    assert "history_summary" not in events[0]["details"]
+    assert "## Final assistant response" in events[0]["message"]
+    assert "Finished the requested work." in events[0]["message"]
     queued = list((tmp_path / "list-inbox" / "new").iterdir())
     assert len(queued) == 1
     fetched = asyncio.run(service._fetch_pending_agent_mail({}))
@@ -616,6 +625,47 @@ def test_natural_worker_completion_records_and_queues_halt_but_operator_stop_is_
     # the controller exit callback must not generate a second event.
     # takes a separate controller path: stop_requested
     # suppresses the natural-exit callback, while remote _stop records its event.
+
+
+def test_halt_without_final_assistant_response_uses_cached_summary(tmp_path):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(
+        get_metadata=lambda _agent: {"state": "halted"},
+        get_history=lambda _agent: [{"role": "tool", "content": "tool result"}],
+        get_cached_summary=lambda _agent: "Useful concise summary.",
+    ))
+    service._record_agent_exit("agent-summary", {"state": "halted", "stop_reason": "no_tool_calls"})
+    event = json.loads(next((state / "lifecycle-events").glob("*.json")).read_text())
+    assert "final_response" not in event["details"]
+    assert event["details"]["history_summary"] == "Useful concise summary."
+    assert "Useful concise summary." in event["message"]
+
+
+def test_halt_with_empty_response_and_no_summary_keeps_original_structure(tmp_path):
+    from types import SimpleNamespace
+    from remote_agent_service import RemoteAgentService
+
+    state = tmp_path / "state"
+    (state / "submissions").mkdir(parents=True)
+    service = RemoteAgentService.__new__(RemoteAgentService)
+    service.config = SimpleNamespace(state_dir=state)
+    service.controller = SimpleNamespace(store=SimpleNamespace(
+        get_metadata=lambda _agent: {"state": "halted"},
+        get_history=lambda _agent: [{"role": "assistant", "content": "  "}],
+        get_cached_summary=lambda _agent: None,
+    ))
+    service._record_agent_exit("agent-empty", {"state": "halted", "stop_reason": "no_tool_calls"})
+    event = json.loads(next((state / "lifecycle-events").glob("*.json")).read_text())
+    assert "final_response" not in event["details"]
+    assert "history_summary" not in event["details"]
+    assert "## Final assistant response" not in event["message"]
+    assert "Use `continue_agent`" in event["message"]
 
 
 def test_lifecycle_creation_enqueues_once_and_fetch_drains_pending_only(tmp_path):
